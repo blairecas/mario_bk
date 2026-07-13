@@ -4,13 +4,27 @@
 	.asect
 	.=1000
 
-C_VADDR 	=: 40000
-C_SCRWID 	=: 100
+C_VADDR 	=: 40000			; video RAM addr
+C_SCRWID 	=: 100				; video line size in bytes
 
 C_FIELD_DX 	=: 16.				; (!) can't be changed
 C_FIELD_DY 	=: 16.				; (!) just for info
 
-C_MAX_OBJ	=: 4
+C_MAX_OBJ	=: 4				; max of moving objects for level
+
+C_STA_WALKING	=: 0				; player states
+C_STA_FALLING	=: 1
+C_STA_JUMPING	=: 2
+C_STA_CLIMBING	=: 3
+C_STA_DYING	=: 4
+
+; joystick default bits
+C_JOY_UP	=: 001
+C_JOY_RIGHT	=: 002
+C_JOY_DOWN	=: 004
+C_JOY_LEFT	=: 010
+C_JOY_FIRE	=: 060 				; 2 buttons 'fire' (40) and 'key A' (20)
+
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Main code entry point (01000), stop key is going here also
@@ -50,11 +64,11 @@ Menu:
 ; prepare playing from start, init vars, load first level etc
 PlayPrepare:
 	clr	Level
-	; mario starting 
-	mov	#Mario, R0
-	mov	#16., C_OBJ_X(R0)
-	mov	#13.*16., C_OBJ_Y(R0)
-	clr	C_OBJ_DIR(R0)
+	; Player starting 
+	mov	#02.*16., Player + C_OBJ_X
+	mov	#13.*16., Player + C_OBJ_Y
+	clr	Player + C_OBJ_DIR		; facing right
+	clr	Player + C_OBJ_STATE		; walking state
 	;
 	inc	CurMode
 	return
@@ -66,7 +80,8 @@ LevelPrepare:
 	return
 
 ; play cycle
-Play:	call	DrawAll
+Play:	call	PlayerProcess
+	call	DrawAll
 	return
 
 
@@ -107,14 +122,163 @@ LoadLevelT:
 
 ; test
 DrawAll:
-	; mario
-	mov	#Mario, R0
+	mov	#C_TILE_EXT_MIN, TileExtCur
+	; Player
+	mov	#Player, R0
 	call	BufferSprite
 	; drawing
 	call	UpdateScreen
 	inc	FrameCnt
 	return
 
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Player processing
+; /////////////////////////////////////////////////////////////////////////////
+
+PStateTable:	.word	PlayerWalking, PlayerFalling, PlayerJumping, PlayerClimbing, PlayerDying
+
+PlayerProcess:
+	mov	Player + C_OBJ_STATE, R0
+	asl	R0
+	call	@PStateTable(R0)
+	return
+
+
+; walking mode
+PlayerWalking:
+	; check transitions - order MATTERS 
+	call	TransClimbing
+	bcs	99$
+	call	TransJumping
+	bcs	99$
+	call	TransFalling
+	; it's better to continue movement even if falling already
+	; so here will be no 'bcs 99$'
+	;
+	; set playerDX from keys and process it
+	call	KeysRightLeft
+	; player sprites
+	mov	#C_SPR_MARIO_R0, R0		; standing sprite facing right
+	tst	PlayerMoved
+	beq	30$
+	mov	#C_SPR_MARIO_R1, R0
+30$:	; apply dir of player
+	tst	Player + C_OBJ_DIR		; facing left?
+	beq	40$				; no
+	add	#256., R0			; advance 2 sprites (turn to left)
+40$:	mov	R0, Player + C_OBJ_IDATA
+99$:	return
+
+
+; check transition to climbing
+; down key - can climb down or jump down from some objects
+TransClimbing:
+	clc
+	return
+
+
+; check transition to jumping (up key was pressed)
+TransJumping:
+	clc
+	return
+
+
+; check transition to falling (passable block under player)
+TransFalling:
+	clc
+	return
+
+
+; player is falling
+PlayerFalling:
+	return
+
+
+; player is jumping
+PlayerJumping:
+	return
+
+
+; player is climbing
+PlayerClimbing:
+	return
+
+
+; player is dying
+PlayerDying:
+	return
+
+
+; process keys left/right
+KeysRightLeft:
+	clr	PlayerMoved
+	mov	#Player, R0
+	mov	@#177714, R5
+	; check pressed right 
+	bit	JoyRight, R5
+	beq	20$
+	clr	Player + C_OBJ_DIR
+	mov	#+2, R1
+	br	TryMoveRight
+20$:	; check pressed left
+	bit	JoyLeft, R5
+	beq	30$
+	mov	PC, Player + C_OBJ_DIR
+	mov	#-2, R1
+	br	TryMoveLeft
+30$:	; nothing, stopping
+	return
+
+
+; try to move object to the right
+; R0 - object addr, R1 - pix to move
+TryMoveRight:
+	mov	#13., TryMoveR1
+TryMoveR0:
+	mov	C_OBJ_X(R0), R2
+	mov	C_OBJ_Y(R0), R3
+TryMoveR1 =: .+2
+	add	#000000, R2
+	add	R1, R2
+	call	CheckSolidPoint
+	beq	99$				; can't move, solid block ahead
+	add	#15., R3
+	call	CheckSolidPoint
+	beq	99$
+	add	R1, C_OBJ_X(R0)
+	inc	PlayerMoved
+99$:	return
+
+
+; try to move object to the left
+; R0 - object addr, R1 - negative pix to move
+TryMoveLeft:
+	clr	TryMoveR1
+	br	TryMoveR0
+
+
+; number of tile types after checking
+TileEmpty:	.byte	0
+TileClimb:	.byte	0
+TileStand:	.byte	0
+TileSolid:	.byte	0
+
+; inc type counter of tile pointing by R2-X, R3-Y
+CheckSolidPoint:
+	mov	R2, R4
+	mov	R3, R5
+	bic	#^B1111, R5			; Y (unit) * 16
+	asr	R4
+	asr	R4
+	asr	R4
+	asr	R4				; X unit
+	add	R4, R5				; R5 - offset in level map
+	movb	LevelMap(R5), R5		; R5 - tile #
+	movb	TileType(R5), R5		; R5 - type of tile
+	incb	TileEmpty(R5)			; increase counter of that type
+	cmp	R5, #3				; is it solid?
+	return
 
 
 
@@ -172,20 +336,20 @@ UpdateScreen:
 ; R0 - sprite data addr
 BufferSprite:
 	; prepare sprite
-	mov	C_SPR_IDATA(R0), C_SPR_DATA(R0)
-	mov	C_SPR_X(R0), R5
+	mov	C_OBJ_IDATA(R0), C_OBJ_DATA(R0)
+	mov	C_OBJ_X(R0), R5
 	asr	R5
 	asr	R5
 	bcc	10$
-	add	#128., C_SPR_DATA(R0)
-10$:	mov	R5, C_SPR_X4(R0)
+	add	#128., C_OBJ_DATA(R0)
+10$:	mov	R5, C_OBJ_X4(R0)
 	; buffer it
 	mov	R5, R4
 	bic	#^B1111111111111100, R4
 	mov	R4, -(SP)			; 2(SP) - save lower bits (0..3) of X
 	asr	R5
 	asr	R5				; X byte in tile map
-	mov	C_SPR_Y(R0), R4
+	mov	C_OBJ_Y(R0), R4
 	mov	R4, R3
 	bic	#^B1111111111110000, R3
 	mov	R3, -(SP)			; (SP) - save lower bits (0..15) of Y
@@ -316,7 +480,7 @@ DrawUpperRight:
 	mov	R0, -(SP)
 	call	R4toTileData
 	; draw from addr
-	mov	C_SPR_DATA(R0), R0
+	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDX2, R1
 	asl	R1
 	add	R1, R0
@@ -341,7 +505,7 @@ DrawLowerLeft:
 	mov	R0, -(SP)
 	call	R4toTileData
 	; draw from addr
-	mov	C_SPR_DATA(R0), R0
+	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDY2, R1
 	asl	R1
 	asl	R1
@@ -365,7 +529,7 @@ DrawLowerRight:
 	mov	R0, -(SP)
 	call	R4toTileData
 	; draw from addr
-	mov	C_SPR_DATA(R0), R0
+	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDY2, R1
 	asl	R1
 	asl	R1
@@ -446,6 +610,11 @@ Unpack:	clr	R2
 ; // Gfx
 ; /////////////////////////////////////////////////////////////////////////////
 
+; types area 0-empty, 1-climb, 2-stand, 3-solid
+TileType:	.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+		.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+		.byte	3, 3, 3, 2, 2, 0, 0, 0, 0, 0
+
 ; tiles data
 @include tiles.mac
 
@@ -458,26 +627,33 @@ TileDataExt:	.blkw	64.*16.
 ; sprites data
 @include sprites.mac
 
+C_SPR_MARIO_R0 =: 00. * 128. + SpriteData000
+C_SPR_MARIO_R1 =: 04. * 128. + SpriteData000
+
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
 
 ; TODO: set them in-place
-FrameCnt:	.word	0
-CurMode:	.word	0
-Level:		.word	0
+FrameCnt:	.word	0			; frames counter
+CurMode:	.word	0			; game mode #
+Level:		.word	0			; level #
+TileExtCur:	.word	0			; current additional tile #
+PlayerMoved:	.word	0
+JoyRight:	.word	C_JOY_RIGHT
+JoyLeft:	.word	C_JOY_LEFT
 
 ; offsets in object
-C_SPR_X4	=: 0
-C_SPR_Y		=: 2
-C_SPR_DATA	=: 4
-C_SPR_IDATA	=: 6
-C_SPR_X		=: 10
-C_SPR_DIR	=: 12
+C_OBJ_X4	=: 0
+C_OBJ_Y		=: 2
+C_OBJ_DATA	=: 4
+C_OBJ_IDATA	=: 6
+C_OBJ_X		=: 10
+C_OBJ_DIR	=: 12
+C_OBJ_STATE	=: 14
+C_OBJ_SIZE	=: C_OBJ_STATE - C_OBJ_X4 + 2
 
-TileExtCur:	.word	0			; current additional tile #
-
-Mario:		.blkw	6
+Player:		.blkb	C_OBJ_SIZE
 Objects:	.blkw	C_MAX_OBJ*6
 LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY
 TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY
