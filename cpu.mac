@@ -1,0 +1,493 @@
+	.title	CPU
+	.enabl	LC, AMA
+
+	.asect
+	.=1000
+
+C_VADDR 	=: 40000
+C_SCRWID 	=: 100
+
+C_FIELD_DX 	=: 16.				; (!) can't be changed
+C_FIELD_DY 	=: 16.				; (!) just for info
+
+C_MAX_OBJ	=: 4
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Main code entry point (01000), stop key is going here also
+; /////////////////////////////////////////////////////////////////////////////
+
+Main:	mov	#1000, SP
+	clr	CurMode
+
+; one cycle for all
+MainCycle:
+	mov	CurMode, R0
+	asl	R0
+	call	@MainProcedures(R0)
+	br	MainCycle
+
+MainProcedures:
+	.word	MenuInit			; 00
+	.word	Menu				; 01
+	.word	PlayPrepare			; 02
+	.word	LevelPrepare			; 03
+	.word	Play				; 04
+	.word	LiveLost			; 05
+	.word	GameOver			; 06
+
+; menu prepare, draw logo, texts etc
+MenuInit:
+	inc	CurMode
+	return
+
+
+; menu processing
+Menu:
+	inc	CurMode
+	return
+
+
+; prepare playing from start, init vars, load first level etc
+PlayPrepare:
+	clr	Level
+	; mario starting 
+	mov	#Mario, R0
+	mov	#16., C_OBJ_X(R0)
+	mov	#13.*16., C_OBJ_Y(R0)
+	clr	C_OBJ_DIR(R0)
+	;
+	inc	CurMode
+	return
+
+; prepare level
+LevelPrepare:
+	call	LoadLevel
+	inc	CurMode
+	return
+
+; play cycle
+Play:	call	DrawAll
+	return
+
+
+; lost a live
+LiveLost:
+	return
+
+
+; game over
+GameOver:
+	return
+
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Game processing
+; /////////////////////////////////////////////////////////////////////////////
+
+; level unpacking, preparing tables, objects
+LoadLevel:
+	; unpack level
+	mov	Level, R0
+	asl	R0
+	mov	LevelMapTable(R0), R0
+	mov	#LevelMap, R1
+	call	Unpack
+; modify it - cleanup
+; make buf tables
+LoadLevelT:
+	mov	#TBufStat, R0
+	mov	#LevelMap, R1
+	mov	#TBufTile, R2
+	mov	#C_FIELD_DX*C_FIELD_DY, R3
+10$:	clrb	(R0)+
+	movb	(R1)+, (R2)+
+	sob	R3, 10$
+	return
+
+
+; test
+DrawAll:
+	; mario
+	mov	#Mario, R0
+	call	BufferSprite
+	; drawing
+	call	UpdateScreen
+	inc	FrameCnt
+	return
+
+
+
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Drawing
+; /////////////////////////////////////////////////////////////////////////////
+
+; draw from 'framebuffer' (here is no framebuffer but..)
+UpdateScreen:
+	mov	#TBufStat, R5
+	mov	#C_FIELD_DX*C_FIELD_DY, R4
+10$:	movb	(R5), R0
+	bpl	100$
+30$:	inc	R5
+	sob	R4, 10$
+	return
+100$:	; get tile addr
+	movb	TBufTile-TBufStat(R5), R0	; R0 - tile # (0..127 max)
+	swab	R0
+	asr	R0
+	asr	R0				; *64 (tile size)
+	add	#TileData000, R0		; R0 - tile addr
+	; get screen addr
+	mov	R5, R2
+	sub	#TBufStat, R2			; # in buffer
+	mov	R2, R1
+	bic	#^B1111111111110000, R1		; X of tile
+	asl	R1
+	asl	R1				; X to byte offset
+	bic	#^B1111111100001111, R2		; Y of tile * 16
+	swab	R2
+	sec					; for adding C_VADDR=40000
+	ror	R2				; sets C to 0
+	ror	R2
+	add	R1, R2
+	; R0 - tile addr, R2 - vaddr
+	mov	#C_SCRWID-4, R1
+	mov	#10, R3
+120$:	mov	(R0)+, (R2)+
+	mov	(R0)+, (R2)+
+	add	R1, R2
+	mov	(R0)+, (R2)+
+	mov	(R0)+, (R2)+
+	add	R1, R2
+	sob	R3, 120$
+	; restore bgr, decrease stat and continue to cycle
+	movb	LevelMap-TBufStat(R5), TBufTile-TBufStat(R5)
+	decb	(R5)
+	br	30$
+
+
+; prepare sprite data (and buffer it then)
+; adjust pix data from X coord
+; make some other preparations
+; R0 - sprite data addr
+BufferSprite:
+	; prepare sprite
+	mov	C_SPR_IDATA(R0), C_SPR_DATA(R0)
+	mov	C_SPR_X(R0), R5
+	asr	R5
+	asr	R5
+	bcc	10$
+	add	#128., C_SPR_DATA(R0)
+10$:	mov	R5, C_SPR_X4(R0)
+	; buffer it
+	mov	R5, R4
+	bic	#^B1111111111111100, R4
+	mov	R4, -(SP)			; 2(SP) - save lower bits (0..3) of X
+	asr	R5
+	asr	R5				; X byte in tile map
+	mov	C_SPR_Y(R0), R4
+	mov	R4, R3
+	bic	#^B1111111111110000, R3
+	mov	R3, -(SP)			; (SP) - save lower bits (0..15) of Y
+	bic	#^B1111, R4			; (Y/16)*16
+	add	R4, R5				; R5 - index of upper left
+	; upper left
+	call	CreateExtTile			; (maybe) copy background to ext tile
+	call	DrawUpperLeft
+	movb	#1, TBufStat(R5)		; mark as 'draw tile'
+	; check upper right
+	tst	2(SP)
+	beq	20$
+	inc	R5
+	call	CreateExtTile
+	call	DrawUpperRight
+	movb	#1, TBufStat(R5)
+	dec	R5
+20$:	; check lower
+	tst	(SP)
+	beq	30$
+	add	#C_FIELD_DX, R5
+	call	CreateExtTile
+	call	DrawLowerLeft
+	movb	#1, TBufStat(R5)
+	; check lower right
+	tst	2(SP)
+	beq	30$
+	inc	R5
+	call	CreateExtTile
+	call	DrawLowerRight
+	movb	#1, TBufStat(R5)
+30$:	cmp	(SP)+, (SP)+
+	return
+
+
+; copy bgr tile data to ext tile
+; R5 - index
+; return R4 - new tile #
+CreateExtTile:
+	movb	TBufTile(R5), R4
+	cmpb	R4, #C_TILE_EXT_MIN
+	bhi	99$				; already have that additional tile
+	inc	TileExtCur
+	swab	R4
+	asr	R4
+	asr	R4
+	add	#TileData000, R4		; R4 - copy from
+	mov	TileExtCur, R3
+	swab	R3
+	asr	R3
+	asr	R3
+	add	#TileData000, R3		; R3 - copy to
+	.rept 16.
+	mov	(R4)+, (R3)+
+	mov	(R4)+, (R3)+
+	.endr
+	mov	TileExtCur, R4
+	movb	R4, TBufTile(R5)
+99$:	return
+
+
+; helper R4 from index to tile data
+R4toTileData:
+	swab	R4
+	asr	R4
+	asr	R4
+	add	#TileData000, R4
+	return
+
+
+; draw upper left corner of sprite to ext tile
+; R0 - spr data
+; R4 - tile # where to draw
+DrawUpperLeft:
+	mov	R0, -(SP)
+	call	R4toTileData
+	; compute dx-s
+	mov	(R0)+, R1			; X (byte)
+	bic	#^B1111111111111100, R1		; 0..3
+	mov	R1, DrawDX1
+	sub	#4, R1
+	neg	R1
+	mov	R1, DrawDX2
+	; compute dy-s
+	mov	(R0)+, R2			; Y (line)
+	bic	#^B1111111111110000, R2		; 0..15
+	mov	R2, DrawDY1
+	sub	#16., R2
+	neg	R2
+	mov	R2, DrawDY2
+	; draw from addr
+	mov	(R0)+, R0
+	; draw to addr
+	add	DrawDX1, R4
+	mov	DrawDY1, R1
+	asl	R1
+	asl	R1
+	add	R1, R4
+	; adjust vals
+	mov	DrawDX2, R1
+	mov	DrawDY2, R3
+	mov	DrawDX1, DULofsTo
+	mov	DrawDX1, DULofsFrom
+	; draw proc, R1 - DX, R3 - DY
+DULdraw =: .
+	asl	DULofsFrom
+10$:	mov	R1, R2
+20$:	bicb	(R0)+, (R4)
+	bisb	(R0)+, (R4)+
+	sob	R2, 20$
+DULofsTo =: .+2
+	add	#000000, R4
+DULofsFrom =: .+2
+	add	#000000, R0
+	sob	R3, 10$
+	mov	(SP)+, R0
+	return
+
+DrawDX1:	.word	0
+DrawDY1:	.word	0
+DrawDX2:	.word	0
+DrawDY2:	.word	0
+
+; draw upper right corner
+; R0 - spr data
+; R4 - tile # where to draw
+DrawUpperRight:
+	mov	R0, -(SP)
+	call	R4toTileData
+	; draw from addr
+	mov	C_SPR_DATA(R0), R0
+	mov	DrawDX2, R1
+	asl	R1
+	add	R1, R0
+	; draw to addr
+	mov	DrawDY1, R1
+	asl	R1
+	asl	R1
+	add	R1, R4
+	; adjust vals
+	mov	DrawDX1, R1
+	mov	DrawDY2, R3
+	mov	DrawDX2, DULofsTo
+	mov	DrawDX2, DULofsFrom
+	; draw
+	jmp	DULdraw
+
+
+; draw lower left corner
+; R0 - spr data
+; R4 - tile # where to draw
+DrawLowerLeft:
+	mov	R0, -(SP)
+	call	R4toTileData
+	; draw from addr
+	mov	C_SPR_DATA(R0), R0
+	mov	DrawDY2, R1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	R1, R0
+	; draw to addr
+	add	DrawDX1, R4
+	; adjust vals
+	mov	DrawDX2, R1
+	mov	DrawDY1, R3
+	mov	DrawDX1, DULofsTo
+	mov	DrawDX1, DULofsFrom
+	; draw
+	jmp	DULdraw
+
+
+; draw lower right corner
+; R0 - spr data
+; R4 - tile # where to draw
+DrawLowerRight:
+	mov	R0, -(SP)
+	call	R4toTileData
+	; draw from addr
+	mov	C_SPR_DATA(R0), R0
+	mov	DrawDY2, R1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	R1, R0
+	mov	DrawDX2, R1
+	asl	R1
+	add	R1, R0
+	; draw to addr	
+	; adjust vals
+	mov	DrawDX1, R1
+	mov	DrawDY1, R3
+	mov	DrawDX2, DULofsTo
+	mov	DrawDX2, DULofsFrom
+	; draw
+	jmp	DULdraw
+
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Utils
+; /////////////////////////////////////////////////////////////////////////////
+
+; ZX0 v2.2 standart unpacker
+; original ZX0 encoder/decoder (c) Einar Saukas & Urusergi
+; PDP11 version by reddie, 17-sept-2025 (bugfixed)
+; PDP11 version takes 94 bytes
+; usage:
+; R0 = source data addr (compressed)
+; R1 = addr for decompressing data
+; out:
+; R0 = next byte after the source data
+; R1 = next byte after the decompressed data
+; registers used: all (R0-R5)
+Unpack:	clr	R2
+	movb	#200,R3
+	sxt	R5
+10$:	call	50$
+	movb	(R0)+,(R1)+
+	sob	R2,.-2
+	aslb	R3
+	bcs	30$
+	call	50$
+20$:	mov	R1,R4
+	add	R5,R4
+	movb	(R4)+,(R1)+
+	sob	R2,.-2
+	aslb	R3
+	bcc	10$
+30$:	bisb	#376,R2
+	call	60$
+	incb	R2
+	bne	.+4
+40$:	return
+	swab	R2
+	clrb	R2
+	mov	R2,R5
+	bisb	(R0)+,R5
+	sec
+	ror	R5
+	mov	#1,R2
+	bcs	.+6
+	call	80$
+	inc	R2
+	br	20$
+50$:	incb	R2
+60$:	aslb	R3
+	bne	70$
+	movb	(R0)+,R3
+	rolb	R3
+70$:	bcs	40$
+80$:	aslb	R3
+	rol	R2
+	br	60$
+
+
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Gfx
+; /////////////////////////////////////////////////////////////////////////////
+
+; tiles data
+@include tiles.mac
+
+; minimal ext tile #
+C_TILE_EXT_MIN =: . - TileData000  / 64.
+
+; extra 16 tiles data for drawing (max) 4 sprites
+TileDataExt:	.blkw	64.*16.
+
+; sprites data
+@include sprites.mac
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Data
+; /////////////////////////////////////////////////////////////////////////////
+
+; TODO: set them in-place
+FrameCnt:	.word	0
+CurMode:	.word	0
+Level:		.word	0
+
+; offsets in object
+C_SPR_X4	=: 0
+C_SPR_Y		=: 2
+C_SPR_DATA	=: 4
+C_SPR_IDATA	=: 6
+C_SPR_X		=: 10
+C_SPR_DIR	=: 12
+
+TileExtCur:	.word	0			; current additional tile #
+
+Mario:		.blkw	6
+Objects:	.blkw	C_MAX_OBJ*6
+LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY
+TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY
+TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY
+
+@include levels.mac
+
+LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03
+		.word	Lev10, Lev11, Lev12, Lev13
+		.word	Lev20, Lev21, Lev22, Lev23
+		.word	Lev30, Lev31, Lev32, Lev33
+
+End:	.end	Main
