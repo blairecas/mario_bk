@@ -23,4 +23,5 @@ if %ERRORLEVEL% NEQ 0 ( exit /b )
 del _%NAME%.mac
 rem del _%NAME%.lst
 
+start ..\..\bkemu\BK_x64.exe /C BK-0010-01 /B .\cpu_bin.bin
 echo.

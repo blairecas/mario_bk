@@ -15,8 +15,6 @@ C_MAX_OBJ	=: 4				; max of moving objects for level
 C_STA_WALKING	=: 0				; player states
 C_STA_FALLING	=: 1
 C_STA_JUMPING	=: 2
-C_STA_CLIMBING	=: 3
-C_STA_DYING	=: 4
 
 ; joystick default bits
 C_JOY_UP	=: 001
@@ -65,7 +63,7 @@ Menu:
 PlayPrepare:
 	clr	Level
 	; Player starting 
-	mov	#02.*16., Player + C_OBJ_X
+	mov	#06.*16., Player + C_OBJ_X
 	mov	#13.*16., Player + C_OBJ_Y
 	clr	Player + C_OBJ_DIR		; facing right
 	clr	Player + C_OBJ_STATE		; walking state
@@ -80,7 +78,8 @@ LevelPrepare:
 	return
 
 ; play cycle
-Play:	call	PlayerProcess
+Play:	call	Joystick
+	call	PlayerProcess
 	call	DrawAll
 	return
 
@@ -136,7 +135,7 @@ DrawAll:
 ; // Player processing
 ; /////////////////////////////////////////////////////////////////////////////
 
-PStateTable:	.word	PlayerWalking, PlayerFalling, PlayerJumping, PlayerClimbing, PlayerDying
+PStateTable:	.word	PlayerWalking, PlayerFalling, PlayerJumping
 
 PlayerProcess:
 	mov	Player + C_OBJ_STATE, R0
@@ -148,22 +147,18 @@ PlayerProcess:
 ; walking mode
 PlayerWalking:
 	; check transitions - order MATTERS 
-	call	TransClimbing
-	bcs	99$
 	call	TransJumping
-	bcs	99$
-	call	TransFalling
-	; it's better to continue movement even if falling already
-	; so here will be no 'bcs 99$'
-	;
+	bcc	99$
+	call	TransFalling			; no bcc after this, it's intentional
 	; set playerDX from keys and process it
 	call	KeysRightLeft
-	; player sprites
+	; walking sprites
 	mov	#C_SPR_MARIO_R0, R0		; standing sprite facing right
 	tst	PlayerMoved
-	beq	30$
+	beq	PSprApplyDir
 	mov	#C_SPR_MARIO_R1, R0
-30$:	; apply dir of player
+; apply dir of player
+PSprApplyDir =: .
 	tst	Player + C_OBJ_DIR		; facing left?
 	beq	40$				; no
 	add	#256., R0			; advance 2 sprites (turn to left)
@@ -171,42 +166,131 @@ PlayerWalking:
 99$:	return
 
 
-; check transition to climbing
-; down key - can climb down or jump down from some objects
-TransClimbing:
-	clc
+JumpTableDY:	.byte	4, 4, 3, 3, 2, 2, 1, 1
+FallTableDY:	.byte	0
+		.even
+
+; player is jumping
+PlayerJumping:
+	mov	JumpVelIdx, R1
+	inc	JumpVelIdx
+	movb	JumpTableDY(R1), R1		; DY for jumping
+	beq	22$				; it's zero - switch to falling
+10$:	; check solid block above (1)
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	sub	R1, R3
+	call	CheckSolidPoint
+	bne	30$
+20$:	; decrease DY and maybe transit to falling
+	dec	R1
+	bne	10$
+22$:	mov	#C_STA_FALLING, Player + C_OBJ_STATE
+	mov	#FallTableDY-JumpTableDY+1, JumpVelIdx
+	br	90$
+30$:	; check solid block above (2)
+	add	#13., R2
+	call	CheckSolidPoint
+	beq	20$
+	; moving up
+	sub	R1, Player + C_OBJ_Y
+90$:	; right and left
+	call	KeysRightLeft
+	br	JumpFallSprites
+99$:	return
+
+
+; set sprites for jump and fall
+JumpFallSprites:
+	mov	#C_SPR_MARIO_J0, R0
+	br	PSprApplyDir
+
+
+; player is falling
+PlayerFalling:
+	dec	JumpVelIdx
+	bpl	10$
+	clr	JumpVelIdx
+10$:	mov	JumpVelIdx, R1
+	movb	JumpTableDY(R1), R1
+20$:	; check fallable block below (1)
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	add	#15., R3
+	add	R1, R3
+	call	CheckSolidPoint
+	beq	70$				; solid block - unable to fall
+	mov	R5, R0				; save found tile type
+	add	#13., R2
+	call	CheckSolidPoint
+	beq	70$
+	bis	R5, R0				; mix found tile type
+	beq	80$				; complete empty below
+	; can't 'stand' if (Y+15)/16 == (Y+15+DY)/16 (we are on same tile row)
+	mov	Player + C_OBJ_Y, R4
+	add	#15., R4
+	mov	R4, R5
+	add	R1, R5
+	asr	R4
+	asr	R4
+	asr	R4
+	asr	R4
+	asr	R5
+	asr	R5
+	asr	R5
+	asr	R5
+	cmp	R4, R5
+	beq	80$
+70$:	; unable to move, try to decrease speed or transit to walking
+	dec	R1
+	bne	20$
+	mov	#C_STA_WALKING, Player + C_OBJ_STATE
 	return
+80$:	; move down
+	add	R1, Player + C_OBJ_Y
+	call	KeysRightLeft
+	br	JumpFallSprites
 
 
 ; check transition to jumping (up key was pressed)
 TransJumping:
-	clc
+	bit	JoyUp, JoyCur
+	beq	90$
+	; bic	JoyUp, JoyCur			; prevent 'always jumping'
+	mov	#C_STA_JUMPING, Player + C_OBJ_STATE
+	clr	JumpVelIdx
+	tst	(PC)+
+90$:	sec
 	return
 
 
 ; check transition to falling (passable block under player)
 TransFalling:
-	clc
-	return
-
-
-; player is falling
-PlayerFalling:
-	return
-
-
-; player is jumping
-PlayerJumping:
-	return
-
-
-; player is climbing
-PlayerClimbing:
-	return
-
-
-; player is dying
-PlayerDying:
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	add	#16., R3			; Y-coord 1px under feet
+	; check tile below (1)
+	call	CheckSolidPoint			; (!) do no modify R5 there
+	beq	90$				; solid below - can't fall at all
+	; free/stand below
+	bit	JoyDown, JoyCur			; do not check if down is pressed
+	bne	10$
+	tst	R5				; something is below?
+	bne	90$				; yes - can't fall
+10$:	; check tile below (2)
+	add	#13., R2
+	call	CheckSolidPoint
+	beq	90$
+	bit	JoyDown, JoyCur
+	bne	12$
+	tst	R5
+	bne	90$
+12$:	inc	Player + C_OBJ_Y		; initiate falling from 'stand'
+20$:	; set to 'falling'
+	mov	#FallTableDY-JumpTableDY, JumpVelIdx
+	mov	#C_STA_FALLING, Player + C_OBJ_STATE
+	tst	(PC)+
+90$:	sec
 	return
 
 
@@ -214,7 +298,7 @@ PlayerDying:
 KeysRightLeft:
 	clr	PlayerMoved
 	mov	#Player, R0
-	mov	@#177714, R5
+	mov	JoyCur, R5
 	; check pressed right 
 	bit	JoyRight, R5
 	beq	20$
@@ -260,7 +344,7 @@ TryMoveLeft:
 
 ; number of tile types after checking
 TileEmpty:	.byte	0
-TileClimb:	.byte	0
+		.byte	0
 TileStand:	.byte	0
 TileSolid:	.byte	0
 
@@ -279,7 +363,6 @@ CheckSolidPoint:
 	incb	TileEmpty(R5)			; increase counter of that type
 	cmp	R5, #3				; is it solid?
 	return
-
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -552,6 +635,17 @@ DrawLowerRight:
 ; // Utils
 ; /////////////////////////////////////////////////////////////////////////////
 
+; save joystick bits (only if was changes)
+Joystick:
+	mov	@#177714, R0
+10$:	cmp	R0, #000000
+	beq	99$
+JoyCur =: .+2
+	mov	R0, #000000
+	mov	R0, 10$+2
+99$:	return
+
+
 ; ZX0 v2.2 standart unpacker
 ; original ZX0 encoder/decoder (c) Einar Saukas & Urusergi
 ; PDP11 version by reddie, 17-sept-2025 (bugfixed)
@@ -610,10 +704,10 @@ Unpack:	clr	R2
 ; // Gfx
 ; /////////////////////////////////////////////////////////////////////////////
 
-; types area 0-empty, 1-climb, 2-stand, 3-solid
+; types area 0-empty, 2-stand, 3-solid
 TileType:	.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 		.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		.byte	3, 3, 3, 2, 2, 0, 0, 0, 0, 0
+		.byte	3, 3, 3, 2, 2, 0, 0, 2, 2, 0
 
 ; tiles data
 @include tiles.mac
@@ -629,6 +723,7 @@ TileDataExt:	.blkw	64.*16.
 
 C_SPR_MARIO_R0 =: 00. * 128. + SpriteData000
 C_SPR_MARIO_R1 =: 04. * 128. + SpriteData000
+C_SPR_MARIO_J0 =: 08. * 128. + SpriteData000
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Data
@@ -640,8 +735,13 @@ CurMode:	.word	0			; game mode #
 Level:		.word	0			; level #
 TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0
+JumpVelIdx:	.word	0
+
+; joystick bits (maybe redefined)
 JoyRight:	.word	C_JOY_RIGHT
+JoyDown:	.word	C_JOY_DOWN
 JoyLeft:	.word	C_JOY_LEFT
+JoyUp:		.word	C_JOY_UP
 
 ; offsets in object
 C_OBJ_X4	=: 0
