@@ -23,6 +23,10 @@ C_JOY_DOWN	=: 004
 C_JOY_LEFT	=: 010
 C_JOY_FIRE	=: 060 				; 2 buttons 'fire' (40) and 'key A' (20)
 
+; object types
+C_GUMBA		=: 01
+C_SHROOM	=: 02
+
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Main code entry point (01000), stop key is going here also
@@ -62,14 +66,20 @@ Menu:
 ; prepare playing from start, init vars, load first level etc
 PlayPrepare:
 	clr	Level
-	; Player starting 
+	mov	#177777, PrevLevel
+	; unpack objects
+	mov	#Obj00, R0
+	mov	#ObjMap, R1
+	call	Unpack
+	; player starting 
 	mov	#06.*16., Player + C_OBJ_X
 	mov	#13.*16., Player + C_OBJ_Y
-	clr	Player + C_OBJ_DIR		; facing right
-	clr	Player + C_OBJ_STATE		; walking state
+	clr	Player + C_OBJ_DIR
+	clr	Player + C_OBJ_STATE
 	;
 	inc	CurMode
 	return
+
 
 ; prepare level
 LevelPrepare:
@@ -77,9 +87,11 @@ LevelPrepare:
 	inc	CurMode
 	return
 
+
 ; play cycle
 Play:	call	Joystick
 	call	PlayerProcess
+	call	ObjectsProcess
 	call	DrawAll
 	return
 
@@ -116,12 +128,105 @@ LoadLevelT:
 10$:	clrb	(R0)+
 	movb	(R1)+, (R2)+
 	sob	R3, 10$
+; store objects to prev level
+LoadLevelO:
+	mov	PrevLevel, R1
+	bmi	LoadLevel1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	#ObjMap, R1
+	mov	#Objects, R0
+	mov	#4, R2
+10$:	movb	C_OBJ_STATE(R0), (R1)+
+	mov	C_OBJ_Y(R0), R3
+	bic	#^B1111111100001111, R3
+	mov	C_OBJ_X(R0), R4
+	asr	R4
+	asr	R4
+	asr	R4
+	asr	R4
+	bis	R4, R3
+	movb	R3, (R1)+
+	add	#C_OBJ_SIZE, R0
+	sob	R2, 10$	
+; set new objects
+LoadLevel1:
+	; clear current objs
+	mov	#Objects, R0
+	mov	#C_MAX_OBJ*C_OBJ_SIZE/2, R1
+	clr	(R0)+
+	sob	R1, .-2
+	; get current objects
+	mov	#Objects, R0
+	mov	Level, R1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	#ObjMap, R1
+	mov	#4., R2
+10$:	movb	(R1)+, R5			; type of object
+	mov	R5, C_OBJ_STATE(R0)
+	movb	(R1)+, R3			; coords as offset in map [0..255]
+	mov	R3, R4
+	bic	#^B1111111100001111, R4		; Y in pix
+	mov	R4, C_OBJ_Y(R0)
+	bic	#^B1111111111110000, R3		; X in level units
+	asl	R3
+	asl	R3
+	asl	R3
+	asl	R3				; convert to pix
+	mov	R3, C_OBJ_X(R0)
+	clr	C_OBJ_DIR(R0)
+	asl	R5
+	mov	ObjDefSpr(R5), C_OBJ_IDATA(R0)
+	add	#C_OBJ_SIZE, R0
+	sob	R2, 10$
+	; now prev level is level
+	mov	Level, PrevLevel
 	return
+
+
+; try to change level to the right
+TryLevelRight:
+	cmp	Player + C_OBJ_X, #15.*C_FIELD_DX
+	blos	99$
+	mov	Level, R0
+	bic	#^B1111111111111100, R0
+	cmp	R0, #3
+	bne	10$
+	mov	#15.*C_FIELD_DX, Player + C_OBJ_X
+99$:	return
+10$:	inc	Level
+	clr	Player + C_OBJ_X
+	jmp	LoadLevel
+
+
+; try to change level to the left
+TryLevelLeft:
+	tst	Player + C_OBJ_X
+	bpl	99$
+	bit	#^B11, Level
+	bne	10$
+	clr	Player + C_OBJ_X
+99$:	return
+10$:	dec	Level
+	mov	#15.*C_FIELD_DX, Player + C_OBJ_X
+	jmp	LoadLevel
 
 
 ; test
 DrawAll:
 	mov	#C_TILE_EXT_MIN, TileExtCur
+	; Objects
+	mov	#Objects, ObjAddr
+10$:	mov	ObjAddr, R0
+	tst	C_OBJ_STATE(R0)
+	beq	20$
+	call	BufferSprite
+20$:	add	#C_OBJ_SIZE, ObjAddr
+	cmp	ObjAddr, #C_MAX_OBJ+C_OBJ_SIZE + Objects
+	blo	10$
 	; Player
 	mov	#Player, R0
 	call	BufferSprite
@@ -175,23 +280,24 @@ PlayerJumping:
 	mov	JumpVelIdx, R1
 	inc	JumpVelIdx
 	movb	JumpTableDY(R1), R1		; DY for jumping
-	beq	22$				; it's zero - switch to falling
+	beq	40$				; it's zero - switch to falling
 10$:	; check solid block above (1)
 	mov	Player + C_OBJ_X, R2
 	mov	Player + C_OBJ_Y, R3
 	sub	R1, R3
+	bmi	40$				; too high - fall then
 	call	CheckSolidPoint
-	bne	30$
-20$:	; decrease DY and maybe transit to falling
+	bne	50$
+30$:	; decrease DY and maybe transit to falling
 	dec	R1
 	bne	10$
-22$:	mov	#C_STA_FALLING, Player + C_OBJ_STATE
+40$:	mov	#C_STA_FALLING, Player + C_OBJ_STATE
 	mov	#FallTableDY-JumpTableDY+1, JumpVelIdx
 	br	90$
-30$:	; check solid block above (2)
+50$:	; check solid block above (2)
 	add	#13., R2
 	call	CheckSolidPoint
-	beq	20$
+	beq	30$
 	; moving up
 	sub	R1, Player + C_OBJ_Y
 90$:	; right and left
@@ -304,15 +410,17 @@ KeysRightLeft:
 	beq	20$
 	clr	Player + C_OBJ_DIR
 	mov	#+2, R1
-	br	TryMoveRight
+	call	TryMoveRight
+	jmp	TryLevelRight
 20$:	; check pressed left
 	bit	JoyLeft, R5
 	beq	30$
-	mov	PC, Player + C_OBJ_DIR
+	mov	R5, Player + C_OBJ_DIR		; just put something != 0
 	mov	#-2, R1
-	br	TryMoveLeft
+	call	TryMoveLeft
+	jmp	TryLevelLeft
 30$:	; nothing, stopping
-	return
+99$:	return
 
 
 ; try to move object to the right
@@ -362,6 +470,139 @@ CheckSolidPoint:
 	movb	TileType(R5), R5		; R5 - type of tile
 	incb	TileEmpty(R5)			; increase counter of that type
 	cmp	R5, #3				; is it solid?
+	return
+
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Object processing
+; /////////////////////////////////////////////////////////////////////////////
+
+OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess
+
+ObjectsProcess:
+	mov	#Objects, ObjAddr
+10$:	mov	ObjAddr, R0
+	mov	C_OBJ_STATE(R0), R0		; type of object
+	asl	R0
+	call	@OProcTable(R0)
+	add	#C_OBJ_SIZE, ObjAddr
+	cmp	ObjAddr, #C_MAX_OBJ*C_OBJ_SIZE + Objects
+	blo	10$
+RetAdr =: .
+	return
+
+; // Gumba ////////////////////////////////////////////////////////////////////
+
+ObjCanMove:	.byte	0, 0, 0, 0		; right, down, left, up
+
+; check possible movements for object
+; R5 - obj addr
+ObjLookAround:
+	clr	ObjCanMove
+	clr	ObjCanMove+2
+	mov	C_OBJ_X(R5), R3
+	mov	C_OBJ_Y(R5), R4
+	; get addr in map
+	bic	#^B1111, R4			; Y (unit) * 16
+	asr	R3
+	asr	R3
+	asr	R3
+	asr	R3				; X unit
+	add	R3, R4				; R4 - offset in level map
+	add	#LevelMap, R4			; R4 - addr in level map
+	; check right
+	movb	1(R4), R3
+	cmpb	TileType(R3), #3
+	beq	10$				; solid, can't move
+	movb	C_FIELD_DX+1(R4), R3
+	tstb	TileType(R3)
+	beq	10$				; empty at floor, can't move
+	incb	ObjCanMove+0			; can move to the right
+10$:	; check down
+	movb	C_FIELD_DX(R4), R3
+	cmpb	TileType(R3), #2		; is it climb type below?
+	bne	20$
+	incb	ObjCanMove+1			; can move down
+20$:	; check left
+	movb	-1(R4), R3
+	cmpb	TileType(R3), #3
+	beq	30$
+	movb	C_FIELD_DX-1(R4), R3
+	tstb	TileType(R3)
+	beq	30$
+	incb	ObjCanMove+2
+30$:	; check up
+	movb	(R4), R3
+	cmpb	TileType(R3), #2
+	bne	40$
+	incb	ObjCanMove+3
+40$:	return		
+
+
+; movement DX DY by dir (1px)
+MoveDXT:	.word	+1, +0, -1, +0
+MoveDYT:	.word	+0, +1, +0, -1
+; movement DX DY by dir (2px)
+Move2DXT:	.word	+2, +0, -2, +0
+Move2DYT:	.word	+0, +2, +0, -2
+
+
+; gumba 
+GumbaProcess:
+	mov	ObjAddr, R5
+	; are we need to check directions
+	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
+	bitb	#^B1111, C_OBJ_DIR+1(R5)	; check iteration #0 of 16
+	bne	100$				; move in that dir
+	; maybe select new dir
+	call	ObjLookAround
+	; first check clockwise dir for movable
+	mov	#^B1111111111111100, R1
+	inc	R0
+	bic	R1, R0
+	tstb	ObjCanMove(R0)
+	bne	100$
+	; then check current dir
+	dec	R0
+	bic	R1, R0
+	tstb	ObjCanMove(R0)
+	bne	100$
+	; turn counter-clockwise then
+10$:	dec	R0
+	bic	R1, R0
+	tstb	ObjCanMove(R0)
+	beq	10$
+100$:	; moving in dir (R0)
+	movb	R0, C_OBJ_DIR+0(R5)
+	asl	R0
+	add	MoveDXT(R0), C_OBJ_X(R5)
+	add	MoveDYT(R0), C_OBJ_Y(R5)
+	; increase iteration
+	incb	C_OBJ_DIR+1(R5)
+	return
+
+
+; // Shroom ///////////////////////////////////////////////////////////////////
+
+ShroomProcess:
+	mov	ObjAddr, R5
+	; are we need to check directions
+	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
+	bitb	#^B111, C_OBJ_DIR+1(R5)		; check iteration #0 of 8
+	bne	100$				; move in that dir
+	; maybe select new dir
+	call	ObjLookAround
+	tstb	ObjCanMove(R0)
+	bne	100$
+	add	#2, R0
+	bic	#^B1111111111111100, R0
+100$:	; moving in dir (R0)
+	movb	R0, C_OBJ_DIR+0(R5)
+	asl	R0
+	add	Move2DXT(R0), C_OBJ_X(R5)
+	add	Move2DYT(R0), C_OBJ_Y(R5)
+	; increase iteration
+	incb	C_OBJ_DIR+1(R5)
 	return
 
 
@@ -635,6 +876,18 @@ DrawLowerRight:
 ; // Utils
 ; /////////////////////////////////////////////////////////////////////////////
 
+; Galois LFSR 16-bit
+; -> R0
+Random:
+Lfsr16:	clc
+	ror	#126341
+	bcc	10$
+	mov	#^B1011010000000000, R0
+	xor	R0, Lfsr16+4
+10$:	mov	Lfsr16+4, R0
+	return
+
+
 ; save joystick bits (only if was changes)
 Joystick:
 	mov	@#177714, R0
@@ -721,9 +974,13 @@ TileDataExt:	.blkw	64.*16.
 ; sprites data
 @include sprites.mac
 
-C_SPR_MARIO_R0 =: 00. * 128. + SpriteData000
-C_SPR_MARIO_R1 =: 04. * 128. + SpriteData000
-C_SPR_MARIO_J0 =: 08. * 128. + SpriteData000
+C_SPR_MARIO_R0	=: 00. * 128. + SpriteData000
+C_SPR_MARIO_R1	=: 04. * 128. + SpriteData000
+C_SPR_MARIO_J0	=: 08. * 128. + SpriteData000
+C_SPR_GUMBA	=: 12. * 128. + SpriteData000
+C_SPR_SHROOM	=: 14. * 128. + SpriteData000
+
+ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Data
@@ -733,9 +990,11 @@ C_SPR_MARIO_J0 =: 08. * 128. + SpriteData000
 FrameCnt:	.word	0			; frames counter
 CurMode:	.word	0			; game mode #
 Level:		.word	0			; level #
+PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0
 JumpVelIdx:	.word	0
+ObjAddr:	.word	0
 
 ; joystick bits (maybe redefined)
 JoyRight:	.word	C_JOY_RIGHT
@@ -744,21 +1003,25 @@ JoyLeft:	.word	C_JOY_LEFT
 JoyUp:		.word	C_JOY_UP
 
 ; offsets in object
-C_OBJ_X4	=: 0
-C_OBJ_Y		=: 2
-C_OBJ_DATA	=: 4
-C_OBJ_IDATA	=: 6
-C_OBJ_X		=: 10
-C_OBJ_DIR	=: 12
-C_OBJ_STATE	=: 14
-C_OBJ_SIZE	=: C_OBJ_STATE - C_OBJ_X4 + 2
+C_OBJ_X4	=: 0				; X/4 (byte in screen line)
+C_OBJ_Y		=: 2				; Y (in pixels)
+C_OBJ_DATA	=: 4				; current sprite data
+C_OBJ_IDATA	=: 6				; original sprite data
+C_OBJ_X		=: 10				; X (in pixels)
+C_OBJ_DIR	=: 12				; 0 - facing right
+C_OBJ_STATE	=: 14				; state of player, walking, jumping etc. / type of object
+C_OBJ_WORD	=: 16				; additional word for something (depends on object)
+C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2
 
-Player:		.blkb	C_OBJ_SIZE
-Objects:	.blkw	C_MAX_OBJ*6
-LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY
-TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY
-TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY
+Player:		.blkb	C_OBJ_SIZE		; player object
+Objects:	.blkw	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
+ObjMap:		.blkb	4*4*8.			; all objects for all levels [type],[coord]
+MakeEmpty:	.blkb	4*4*16.			; to make empty tiles after loading
+LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level map
+TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles stat bytes
+TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles to draw
 
+; packed levels and objects
 @include levels.mac
 
 LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03

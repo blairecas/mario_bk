@@ -43,6 +43,7 @@ textarea { width:98%; height:320px; }
 <script type="text/javascript">
 
     var GlobalLevel  = [];
+    var Objects = [];
 
     var levelTable = null;
     var imgTiles = null;
@@ -216,6 +217,7 @@ function FillWithTile (yst, i)
 function CopyToText ()
 {
     let st = "";
+    // levels map text
     st = st + "\t.radix 10\n";
     for (let levY=0; levY<CGL_LEV_DY; levY++) 
     {
@@ -235,9 +237,26 @@ function CopyToText ()
             st = st + "@packend\n\n";
         }
     }
-    st = st + "\t.even\n";
+    // objects text
+    st = st + "\n; objects data bytes [type, addr]\n";
+    st = st + "Obj00:\n@packstart10\n";
+    for (let levY=0; levY<CGL_LEV_DY; levY++) 
+    {
+        for (let levX=0; levX<CGL_LEV_DX; levX++)
+        {
+            st = st + "\t.byte\t";
+            let l = Objects[levY][levX].length;
+            for (let k=0; k<l; k++) {
+                let s = "" + Objects[levY][levX][k];
+                if ((k & 1) == 0) st = st + s; else st = st + s.padStart(3, "0");
+                if (k < (l-1)) st = st + ", ";
+            }
+            st = st + "\t; " + levY + levX + "\n";
+        }
+    }
+    st = st + "@packend\n";
+    st = st + "\n\t.even\n";
     st = st + "\t.radix 8\n";
-    // 
     $('#aid_tex_area').val(st);
 }
 
@@ -245,8 +264,17 @@ function CopyToText ()
 function ClearGLevel()
 {
     let idx = 0;
+    // global level is one flat array
     for (let y=0; y<CGL_DY; y++)
-    for (let x=0; x<CGL_DX; x++, idx++) GlobalLevel[idx] = 0;
+        for (let x=0; x<CGL_DX; x++, idx++) GlobalLevel[idx] = 0;
+    // objects are divided
+    for (let levY=0; levY<CGL_LEV_DY; levY++) 
+    {
+        Objects[levY] = [];
+        for (let levX=0; levX<CGL_LEV_DX; levX++) {
+            Objects[levY][levX] = [0,0,0,0,0,0,0,0]; // 8 bytes - 4 objects 
+        }
+    }
 }
 
 
@@ -259,23 +287,45 @@ function CopyFromText ()
     if (!confirm('Load level from text?')) return;
     ClearGLevel();
     let larr = $('#aid_tex_area').val().split(/\n/);
-    copyYto = copyXto = 0;
+    let mode = 0; // first parse level map
+    copyYto = copyXto = 0;    
     for (let k=0; k<larr.length; k++)
     {        
         let sline = larr[k].trim();        
-    	if (sline.length == 0) continue;
+    	if (sline.length == 0)       continue;
         if (sline.match(/\.radix/i)) continue;
-        if (sline.match(/\.even/i)) continue;
-        if (sline.match(/lev/i)) continue;
-        if (sline.match(/pack/i)) continue;
-        CopyFromText1(sline, GlobalLevel, 0xFF);
-        copyYto++;
-        if ((copyYto % CLV_LOCAL_DY) == 0) {
-            copyYto -= CLV_LOCAL_DY;
-            copyXto += CLV_LOCAL_DX;
-            if (copyXto >= CGL_DX) {
+        if (sline.match(/\.even/i))  continue;
+        if (sline.match(/lev/i))     continue;
+        if (sline.match(/pack/i))    continue;
+        if (sline.match(/objects/i)) {
+            mode = 1; // switch to parse objects
+            copyYto = copyXto = 0;
+            continue;
+        }
+        if (sline.match(/obj/i))     continue;
+        // parse level map
+        if (mode == 0) 
+        {
+            CopyFromText1(sline, GlobalLevel, 0xFF);
+            copyYto++;
+            if ((copyYto % CLV_LOCAL_DY) == 0) {
+                copyYto -= CLV_LOCAL_DY;
+                copyXto += CLV_LOCAL_DX;
+                if (copyXto >= CGL_DX) {
+                    copyXto = 0;
+                    copyYto += CLV_LOCAL_DY;
+                }
+            }
+        }
+        // parse objects
+        if (mode == 1)
+        {
+            let arr = sline.split(/[^\d]+/).filter((a) => a);
+            for (let k=0; k<arr.length && k<=4; k++) Objects[copyYto][copyXto][k] = parseInt(arr[k], 10);
+            copyXto++;
+            if ((copyXto % CGL_LEV_DX) == 0) {
                 copyXto = 0;
-                copyYto += CLV_LOCAL_DY;
+                copyYto++;
             }
         }
     }
@@ -286,7 +336,7 @@ function CopyFromText1 (sline, arrto, mask)
 {
     let arr = sline.split(/[^\d]+/).filter((a) => a);
     for (let k=0; k<arr.length && k<CLV_LOCAL_DX; k++) {
-        arrto[copyYto*CGL_DX+copyXto+k] = parseInt(arr[k]) & mask;
+        arrto[copyYto*CGL_DX+copyXto+k] = parseInt(arr[k], 10) & mask;
     }
 }
 
