@@ -10,7 +10,9 @@ C_SCRWID 	=: 100				; video line size in bytes
 C_FIELD_DX 	=: 16.				; (!) can't be changed
 C_FIELD_DY 	=: 16.				; (!) just for info
 
-C_MAX_OBJ	=: 4				; max of moving objects for level
+C_MAX_OBJ	=: 4.				; max num of moving objects for level
+C_MAX_ANI	=: 8.				; max num of animated tiles
+C_MAX_EMPTY	=: 8.				; (!) do not change, max num of entries for 'empty'
 
 C_STA_WALKING	=: 0				; player states
 C_STA_FALLING	=: 1
@@ -71,6 +73,11 @@ PlayPrepare:
 	mov	#Obj00, R0
 	mov	#ObjMap, R1
 	call	Unpack
+	; clear 'empty' lists
+	mov	#MakeEmpty, R0
+	mov	#C_MAX_EMPTY*4*4, R1
+	clrb	(R0)+
+	sob	R1, .-2
 	; player starting 
 	mov	#06.*16., Player + C_OBJ_X
 	mov	#13.*16., Player + C_OBJ_Y
@@ -89,11 +96,13 @@ LevelPrepare:
 
 
 ; play cycle
-Play:	call	Joystick
+Play:	inc	FrameCnt
+	call	Joystick
+	call	AnimateTiles
 	call	PlayerProcess
+	call	PlayerHitTile
 	call	ObjectsProcess
-	call	DrawAll
-	return
+	jmp	DrawAll
 
 
 ; lost a live
@@ -118,7 +127,31 @@ LoadLevel:
 	mov	LevelMapTable(R0), R0
 	mov	#LevelMap, R1
 	call	Unpack
-; modify it - cleanup
+; modify it - cleanup ('empty')
+LoadLevelE:
+	mov	Level, R1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	#MakeEmpty, R1
+	mov	#C_MAX_EMPTY, R3
+10$:	clr	R0
+	bisb	(R1)+, R0
+	beq	20$
+	clrb	LevelMap(R0)
+20$:	sob	R3, 10$
+; animate some tiles
+LoadLevelA:
+	mov	#LevelMap, R0
+	mov	#TilesAni, R1
+	mov	#C_FIELD_DX*C_FIELD_DY, R3
+10$:	movb	(R0), R2
+	cmpb	R2, #C_TILE_COIN		; coin
+	bne	20$
+	mov	R0, (R1)+
+20$:	inc	R0
+	sob	R3, 10$
+	clr	(R1)
 ; make buf tables
 LoadLevelT:
 	mov	#TBufStat, R0
@@ -131,7 +164,7 @@ LoadLevelT:
 ; store objects to prev level
 LoadLevelO:
 	mov	PrevLevel, R1
-	bmi	LoadLevel1
+	bmi	LoadLevelO1
 	asl	R1
 	asl	R1
 	asl	R1
@@ -151,7 +184,7 @@ LoadLevelO:
 	add	#C_OBJ_SIZE, R0
 	sob	R2, 10$	
 ; set new objects
-LoadLevel1:
+LoadLevelO1:
 	; clear current objs
 	mov	#Objects, R0
 	mov	#C_MAX_OBJ*C_OBJ_SIZE/2, R1
@@ -231,9 +264,7 @@ DrawAll:
 	mov	#Player, R0
 	call	BufferSprite
 	; drawing
-	call	UpdateScreen
-	inc	FrameCnt
-	return
+	jmp	UpdateScreen
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -456,21 +487,45 @@ TileEmpty:	.byte	0
 TileStand:	.byte	0
 TileSolid:	.byte	0
 
-; inc type counter of tile pointing by R2-X, R3-Y
-CheckSolidPoint:
-	mov	R2, R4
-	mov	R3, R5
+; get tile at (R4, R5)
+; returns: R5 - tile #
+;          R4 - map offset
+GetTileAtR4R5:
 	bic	#^B1111, R5			; Y (unit) * 16
 	asr	R4
 	asr	R4
 	asr	R4
 	asr	R4				; X unit
-	add	R4, R5				; R5 - offset in level map
-	movb	LevelMap(R5), R5		; R5 - tile #
+	add	R5, R4				; R4 - offset in level map
+	movb	LevelMap(R4), R5		; R5 - tile #
+	return
+
+; inc type counter of tile pointing by R2-X, R3-Y
+CheckSolidPoint:
+	mov	R2, R4
+	mov	R3, R5
+	call	GetTileAtR4R5
 	movb	TileType(R5), R5		; R5 - type of tile
 	incb	TileEmpty(R5)			; increase counter of that type
 	cmp	R5, #3				; is it solid?
 	return
+
+
+; check player hit coins, keys etc.
+PlayerHitTile:
+	mov	Player + C_OBJ_X, R4
+	mov	Player + C_OBJ_Y, R5
+	call	GetTileAtR4R5
+	cmp	R5, #C_TILE_COIN
+	blo	10$
+	cmp	R5, #C_TILE_COIN+4
+	bhis	10$
+	; got coin - remove it from map, put at 'empty' table
+	bic	#^B11, R5			; coin is animated - so remove any animation first
+	call	AddToEmpty
+10$:	;
+	return
+
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -605,6 +660,55 @@ ShroomProcess:
 	incb	C_OBJ_DIR+1(R5)
 	return
 
+
+; /////////////////////////////////////////////////////////////////////////////
+; // Tiles and misc
+; /////////////////////////////////////////////////////////////////////////////
+
+AnimateTiles:
+	bit	#^B11, FrameCnt
+	bne	99$
+	mov	#TilesAni, R0
+10$:	mov	(R0)+, R1			; R1 - addr of tile to animate (in LevelMap)
+	beq	99$				; end of list
+	bmi	10$				; skip negative addrs
+	movb	(R1), R2
+	incb	R2
+	bicb	#^B11111100, R2
+	bicb	#^B11, (R1)
+	bisb	R2, (R1)
+	movb	#1, TBufStat-LevelMap(R1)
+	br	10$
+99$:	return
+
+
+; add tile to 'empty' list
+; also remove it from level map
+; R4 - offset in map, R5 - tile #
+AddToEmpty:
+	add	#LevelMap, R4
+	clrb	(R4)
+	; try remove from animated
+	mov	#TilesAni, R0
+10$:	mov	(R0)+, R1
+	beq	20$
+	cmp	R1, R4
+	bne	10$
+	mov	#177777, -(R0)
+20$:	; add to empty list
+	sub	#LevelMap, R4
+	mov	Level, R1
+	asl	R1
+	asl	R1
+	asl	R1
+	add	#MakeEmpty, R1
+	mov	#C_MAX_EMPTY, R3
+30$:	tstb	(R1)+
+	beq	40$
+	sob	R3, 30$
+40$:	movb	R4, -(R1)
+	return
+	
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Drawing
@@ -957,13 +1061,15 @@ Unpack:	clr	R2
 ; // Gfx
 ; /////////////////////////////////////////////////////////////////////////////
 
-; types area 0-empty, 2-stand, 3-solid
-TileType:	.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		.byte	0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-		.byte	3, 3, 3, 2, 2, 0, 0, 2, 2, 0
+; types: 00-empty, 02-stand, 03-solid
+TileType:	.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
+		.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
+		.byte	03, 03, 03, 02, 02, 00, 00, 02, 02, 00
 
 ; tiles data
 @include tiles.mac
+
+C_TILE_COIN	=: 12.
 
 ; minimal ext tile #
 C_TILE_EXT_MIN =: . - TileData000  / 64.
@@ -1015,8 +1121,9 @@ C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2
 
 Player:		.blkb	C_OBJ_SIZE		; player object
 Objects:	.blkw	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
-ObjMap:		.blkb	4*4*8.			; all objects for all levels [type],[coord]
-MakeEmpty:	.blkb	4*4*16.			; to make empty tiles after loading
+ObjMap:		.blkb	4*4*C_MAX_OBJ*2		; all objects for all levels [type],[coord]
+MakeEmpty:	.blkb	4*4*C_MAX_EMPTY		; to make empty tiles after loading
+TilesAni:	.blkw	C_MAX_ANI+1		; animated tiles addrs (absolute)
 LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level map
 TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles stat bytes
 TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles to draw
