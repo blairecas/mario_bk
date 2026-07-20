@@ -35,39 +35,14 @@ C_SHROOM	=: 02
 ; /////////////////////////////////////////////////////////////////////////////
 
 Main:	mov	#1000, SP
-	clr	CurMode
-
-; one cycle for all
-MainCycle:
-	mov	CurMode, R0
-	asl	R0
-	call	@MainProcedures(R0)
-	br	MainCycle
-
-MainProcedures:
-	.word	MenuInit			; 00
-	.word	Menu				; 01
-	.word	PlayPrepare			; 02
-	.word	LevelPrepare			; 03
-	.word	Play				; 04
-	.word	LiveLost			; 05
-	.word	GameOver			; 06
-
-; menu prepare, draw logo, texts etc
-MenuInit:
-	inc	CurMode
-	return
 
 
-; menu processing
-Menu:
-	inc	CurMode
-	return
+; main menu
+Menu:	call	FadeScreen
 
 
 ; prepare playing from start, init vars, load first level etc
-PlayPrepare:
-	clr	Level
+Prep:	clr	Level
 	mov	#177777, PrevLevel
 	; unpack objects
 	mov	#Obj00, R0
@@ -85,16 +60,12 @@ PlayPrepare:
 	clr	Player + C_OBJ_STATE
 	; vars
 	clr	Coins
-	inc	CurMode
-	return
-
-
-; prepare level
-LevelPrepare:
+	; prepare level
 	call	LoadLevel
-	inc	CurMode
-	return
-
+	; print something on screen
+	call	PrintSp
+	.word	15.*16.+4.*C_SCRWID+2.+C_VADDR
+	.word	MsgCoins
 
 ; play cycle
 Play:	inc	FrameCnt
@@ -103,17 +74,9 @@ Play:	inc	FrameCnt
 	call	PlayerProcess
 	call	PlayerHitTile
 	call	ObjectsProcess
-	jmp	DrawAll
+	call	DrawAll
+	br	Play
 
-
-; lost a live
-LiveLost:
-	return
-
-
-; game over
-GameOver:
-	return
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -141,7 +104,7 @@ LoadLevelE:
 	beq	20$
 	clrb	LevelMap(R0)
 20$:	sob	R3, 10$
-; animate some tiles
+; set animated tiles
 LoadLevelA:
 	mov	#LevelMap, R0
 	mov	#TilesAni, R1
@@ -480,14 +443,10 @@ TryMoveR1 =: .+2
 	bne	99$
 	cmp	Coins, #4
 	blo	99$
-	sub	Coins, #4
+	sub	#4, Coins
 	mov	R4, AniOnce			; animate door
+	call	PrintCoins
 99$:	return
-
-
-; try to move player to the left
-; R0 - object addr, R1 - negative pix to move
-TryMoveLeft:
 
 
 ; number of tile types after checking
@@ -533,6 +492,7 @@ PlayerHitTile:
 	; got coin - remove it from map, put at 'empty' table
 	inc	Coins
 	call	AddToEmpty
+	jmp	PrintCoins
 10$:	;
 	return
 
@@ -730,6 +690,17 @@ AddToEmpty:
 	return
 	
 
+; print coins number
+PrintCoins:
+	mov	Coins, R0
+	mov	#MsgCoinsNum+1, R1
+	call	PrintNum00
+	call	PrintSp
+	.word	15.*16.+4.*C_SCRWID+16.+C_VADDR
+	.word	MsgCoinsNum
+	return
+
+
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Drawing
 ; /////////////////////////////////////////////////////////////////////////////
@@ -737,7 +708,7 @@ AddToEmpty:
 ; draw from 'framebuffer' (here is no framebuffer but..)
 UpdateScreen:
 	mov	#TBufStat, R5
-	mov	#C_FIELD_DX*C_FIELD_DY, R4
+	mov	#C_FIELD_DY-1*C_FIELD_DX, R4
 10$:	movb	(R5), R0
 	bpl	100$
 30$:	inc	R5
@@ -1094,6 +1065,35 @@ Lfsr16:	clc
 	return
 
 
+; clear screen
+FadeScreen:
+	; using Galois LFSR 13-bit
+	mov	#12345, R0
+	mov	#^B0001101100000000, R1		; 13, 12, 10, 9 bits (from 1)
+	mov	#17777, R2
+10$:	clc
+	ror	R0
+	bcc	20$
+	xor	R1, R0
+20$:	clr	C_VADDR(R0)
+	sob	R2, 10$
+	clr	C_VADDR
+	return
+
+
+; prints 00..19 R0 to ascii (R1)
+PrintNum00:
+	movb	#'0, (R1)
+	cmp	R0, #10.
+	blo	10$
+	sub	#10., R0
+	incb	(R1)
+10$:	inc	R1
+	add	#'0, R0
+	movb	R0, (R1)
+	return
+
+
 ; save joystick bits (only if was changes)
 Joystick:
 	mov	@#177714, R0
@@ -1201,7 +1201,6 @@ ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 
 ; TODO: set them in-place
 FrameCnt:	.word	0			; frames counter
-CurMode:	.word	0			; game mode #
 Level:		.word	0			; level #
 PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
@@ -1210,6 +1209,10 @@ JumpVelIdx:	.word	0
 ObjAddr:	.word	0			; addr for obj processing
 Coins:		.word	0
 AniOnce:	.word	0			; animate once offset
+
+MsgCoins:	.ascii	<1>"COINS: "
+MsgCoinsNum:	.asciz	<2>"00"
+		.even
 
 ; joystick bits (maybe redefined)
 JoyRight:	.word	C_JOY_RIGHT
