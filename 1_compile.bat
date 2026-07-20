@@ -8,6 +8,8 @@ php -f ./scripts/convert_tiles_16.php
 if %ERRORLEVEL% NEQ 0 ( exit /b )
 php -f ./scripts/convert_sprites_16.php
 if %ERRORLEVEL% NEQ 0 ( exit /b )
+php -f ./scripts/convert_font.php
+if %ERRORLEVEL% NEQ 0 ( exit /b )
 
 set NAME=cpu
 echo.

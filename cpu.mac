@@ -83,7 +83,8 @@ PlayPrepare:
 	mov	#13.*16., Player + C_OBJ_Y
 	clr	Player + C_OBJ_DIR
 	clr	Player + C_OBJ_STATE
-	;
+	; vars
+	clr	Coins
 	inc	CurMode
 	return
 
@@ -215,37 +216,11 @@ LoadLevelO1:
 	mov	ObjDefSpr(R5), C_OBJ_IDATA(R0)
 	add	#C_OBJ_SIZE, R0
 	sob	R2, 10$
-	; now prev level is level
+; prepare vars
+LoadLevelV:
+	clr	AniOnce
 	mov	Level, PrevLevel
 	return
-
-
-; try to change level to the right
-TryLevelRight:
-	cmp	Player + C_OBJ_X, #15.*C_FIELD_DX
-	blos	99$
-	mov	Level, R0
-	bic	#^B1111111111111100, R0
-	cmp	R0, #3
-	bne	10$
-	mov	#15.*C_FIELD_DX, Player + C_OBJ_X
-99$:	return
-10$:	inc	Level
-	clr	Player + C_OBJ_X
-	jmp	LoadLevel
-
-
-; try to change level to the left
-TryLevelLeft:
-	tst	Player + C_OBJ_X
-	bpl	99$
-	bit	#^B11, Level
-	bne	10$
-	clr	Player + C_OBJ_X
-99$:	return
-10$:	dec	Level
-	mov	#15.*C_FIELD_DX, Player + C_OBJ_X
-	jmp	LoadLevel
 
 
 ; test
@@ -382,11 +357,16 @@ PlayerFalling:
 	dec	R1
 	bne	20$
 	mov	#C_STA_WALKING, Player + C_OBJ_STATE
-	return
+99$:	return
 80$:	; move down
 	add	R1, Player + C_OBJ_Y
 	call	KeysRightLeft
-	br	JumpFallSprites
+	call	JumpFallSprites
+	cmp	Player + C_OBJ_Y, #14.*C_FIELD_DY
+	blos	99$
+	clr	Player + C_OBJ_Y
+	add	#4, Level
+	jmp	LoadLevel
 
 
 ; check transition to jumping (up key was pressed)
@@ -412,7 +392,7 @@ TransFalling:
 	; free/stand below
 	bit	JoyDown, JoyCur			; do not check if down is pressed
 	bne	10$
-	tst	R5				; something is below?
+	tst	R5				; (R5 tile type) something is below?
 	bne	90$				; yes - can't fall
 10$:	; check tile below (2)
 	add	#13., R2
@@ -434,51 +414,80 @@ TransFalling:
 ; process keys left/right
 KeysRightLeft:
 	clr	PlayerMoved
-	mov	#Player, R0
 	mov	JoyCur, R5
+	;
 	; check pressed right 
+	;
 	bit	JoyRight, R5
-	beq	20$
+	beq	50$
 	clr	Player + C_OBJ_DIR
+	; trying to change level right
+	cmp	Player + C_OBJ_X, #15.*C_FIELD_DX+2
+	blo	20$
+	mov	Level, R0
+	bic	#^B1111111111111100, R0
+	cmp	R0, #3
+	bne	10$
+	mov	#15.*C_FIELD_DX+2, Player + C_OBJ_X
+	return
+10$:	inc	Level
+	clr	Player + C_OBJ_X
+	jmp	LoadLevel
+20$:	; trying to move right
 	mov	#+2, R1
-	call	TryMoveRight
-	jmp	TryLevelRight
-20$:	; check pressed left
-	bit	JoyLeft, R5
-	beq	30$
-	mov	R5, Player + C_OBJ_DIR		; just put something != 0
-	mov	#-2, R1
-	call	TryMoveLeft
-	jmp	TryLevelLeft
-30$:	; nothing, stopping
-99$:	return
-
-
-; try to move object to the right
-; R0 - object addr, R1 - pix to move
-TryMoveRight:
 	mov	#13., TryMoveR1
+	br	TryMoveR0
+50$:	;
+	; check pressed left
+	;
+	bit	JoyLeft, R5
+	beq	99$
+	mov	R5, Player + C_OBJ_DIR		; just put something != 0
+	; trying to change level left
+	cmp	Player + C_OBJ_X, #0
+	bgt	70$
+	bit	#^B11, Level
+	bne	60$
+	clr	Player + C_OBJ_X
+99$:	return
+60$:	dec	Level
+	mov	#15.*C_FIELD_DX+2, Player + C_OBJ_X
+	jmp	LoadLevel
+70$:	; trying to move left
+	mov	#-2, R1
+	clr	TryMoveR1
+
+; try to move player to the right/left
+; R1 - pix to move
 TryMoveR0:
-	mov	C_OBJ_X(R0), R2
-	mov	C_OBJ_Y(R0), R3
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
 TryMoveR1 =: .+2
 	add	#000000, R2
 	add	R1, R2
 	call	CheckSolidPoint
-	beq	99$				; can't move, solid block ahead
+	beq	10$				; can't move, solid block ahead
 	add	#15., R3
 	call	CheckSolidPoint
-	beq	99$
-	add	R1, C_OBJ_X(R0)
+	beq	10$
+	add	R1, Player + C_OBJ_X
 	inc	PlayerMoved
+	return
+10$:	; maybe we are at a door
+	; now R4 - offset in map
+	movb	LevelMap(R4), R5		; R5 tile #
+	cmpb	R5, #C_TILE_DOOR
+	bne	99$
+	cmp	Coins, #4
+	blo	99$
+	sub	Coins, #4
+	mov	R4, AniOnce			; animate door
 99$:	return
 
 
-; try to move object to the left
+; try to move player to the left
 ; R0 - object addr, R1 - negative pix to move
 TryMoveLeft:
-	clr	TryMoveR1
-	br	TryMoveR0
 
 
 ; number of tile types after checking
@@ -501,6 +510,7 @@ GetTileAtR4R5:
 	return
 
 ; inc type counter of tile pointing by R2-X, R3-Y
+; returns: R4 - map offset, R5 - tile type
 CheckSolidPoint:
 	mov	R2, R4
 	mov	R3, R5
@@ -521,7 +531,7 @@ PlayerHitTile:
 	cmp	R5, #C_TILE_COIN+4
 	bhis	10$
 	; got coin - remove it from map, put at 'empty' table
-	bic	#^B11, R5			; coin is animated - so remove any animation first
+	inc	Coins
 	call	AddToEmpty
 10$:	;
 	return
@@ -666,25 +676,35 @@ ShroomProcess:
 ; /////////////////////////////////////////////////////////////////////////////
 
 AnimateTiles:
+	; animate 4-positions
 	bit	#^B11, FrameCnt
 	bne	99$
 	mov	#TilesAni, R0
 10$:	mov	(R0)+, R1			; R1 - addr of tile to animate (in LevelMap)
-	beq	99$				; end of list
+	beq	20$				; end of list
 	bmi	10$				; skip negative addrs
 	movb	(R1), R2
 	incb	R2
 	bicb	#^B11111100, R2
 	bicb	#^B11, (R1)
 	bisb	R2, (R1)
-	movb	#1, TBufStat-LevelMap(R1)
+	clrb	TBufStat-LevelMap(R1)
 	br	10$
+20$:	; animate once
+	mov	AniOnce, R4
+	beq	99$
+	bitb	#^B1, LevelMap(R4)
+	beq	30$
+	clr	AniOnce
+	jmp	AddToEmpty
+30$:	incb	LevelMap(R4)
+	movb	#1, TBufStat(R0)		; 1 - because 1) show second 2) clear
 99$:	return
 
 
 ; add tile to 'empty' list
 ; also remove it from level map
-; R4 - offset in map, R5 - tile #
+; R4 - offset in map
 AddToEmpty:
 	add	#LevelMap, R4
 	clrb	(R4)
@@ -976,6 +996,88 @@ DrawLowerRight:
 	jmp	DULdraw
 
 
+; mask words for coloring
+PriColorsTbl:	.word	^B1111111111111111, ^B1010101010101010, ^B0101010101010101, ^B0000000000000000
+
+; unpack font byte R4 -> font word R4
+UnpFont:
+	mov	R0, -(SP)
+	mov	R1, -(SP)
+	mov	#8., R1
+	clr	R0
+10$:	ror	R4
+	ror	R0
+	asr	R0
+	sob	R1, 10$
+	mov	R0, R4
+	mov	(SP)+, R1
+	mov	(SP)+, R0
+	return
+
+; print string with addrs after call
+; call PrintSp
+; .word VAddr
+; .word MsgAddr
+PrintSp:
+	mov	(SP), R0
+	mov	(R0)+, PrintVaddr
+	mov	(R0)+, R0
+	call	Print
+	add	#4, (SP)
+	return
+
+FontData2 =: 112276;
+
+; print string
+; R0 - string
+; return R0 - next string addr
+Print:	mov	R1, -(SP)
+	mov	R2, -(SP)
+	mov	R3, -(SP)
+	mov	R4, -(SP)
+	mov	R5, -(SP)
+PrintVaddr =: .+2
+	mov	#40000, R5
+10$:	movb	(R0)+, R1
+	beq	90$
+	cmp	R1, #3.			; is it special symbol
+	bhi	20$
+	; change font color mask
+	asl	R1
+	mov	PriColorsTbl(R1), R3
+	br	10$
+20$:	sub	#'0, R1			; relative to '0'
+	bge	30$
+	mov	#16., R1		; any chars below '0' converted to #16 (here its a space)
+30$:	mov	R1, R2
+	asl	R1			; *7 bytes (character font size)
+	asl	R1
+	asl	R1
+	sub	R2, R1
+FontDataAddr =: .+2
+	add	#FontData, R1		; R1 = font data
+	mov	#7., R2
+40$:	clr	R4
+	bisb	(R1)+, R4
+	call	UnpFont
+	bic	R3, R4
+	movb	R4, (R5)+
+	swab	R4
+	movb	R4, (R5)+
+	; mov	R4, (R5)
+	add	#C_SCRWID-2, R5
+	sob	R2, 40$
+	sub	#C_SCRWID*7.-2, R5	; advance vaddr
+	br	10$
+90$:	add	#10.*C_SCRWID, PrintVaddr
+	mov	(SP)+, R5
+	mov	(SP)+, R4
+	mov	(SP)+, R3
+	mov	(SP)+, R2
+	mov	(SP)+, R1
+	return
+
+
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Utils
 ; /////////////////////////////////////////////////////////////////////////////
@@ -1063,13 +1165,14 @@ Unpack:	clr	R2
 
 ; types: 00-empty, 02-stand, 03-solid
 TileType:	.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
-		.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
-		.byte	03, 03, 03, 02, 02, 00, 00, 02, 02, 00
+		.byte	03, 00, 00, 00, 00, 00, 00, 00, 00, 00
+		.byte	03, 03, 00, 02, 02, 02, 02, 02, 02, 00
 
 ; tiles data
 @include tiles.mac
 
 C_TILE_COIN	=: 12.
+C_TILE_DOOR	=: 10.
 
 ; minimal ext tile #
 C_TILE_EXT_MIN =: . - TileData000  / 64.
@@ -1088,6 +1191,10 @@ C_SPR_SHROOM	=: 14. * 128. + SpriteData000
 
 ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 
+; font
+@include font.mac
+
+
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
@@ -1100,7 +1207,9 @@ PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0
 JumpVelIdx:	.word	0
-ObjAddr:	.word	0
+ObjAddr:	.word	0			; addr for obj processing
+Coins:		.word	0
+AniOnce:	.word	0			; animate once offset
 
 ; joystick bits (maybe redefined)
 JoyRight:	.word	C_JOY_RIGHT
