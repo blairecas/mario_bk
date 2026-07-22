@@ -63,7 +63,7 @@ Prep:	clr	Level
 	; prepare level
 	call	LoadLevel
 	; print something on screen
-	call	PrintSp
+	call	Print
 	.word	15.*16.+4.*C_SCRWID+2.+C_VADDR
 	.word	MsgCoins
 
@@ -134,7 +134,7 @@ LoadLevelO:
 	asl	R1
 	add	#ObjMap, R1
 	mov	#Objects, R0
-	mov	#4, R2
+	mov	#C_MAX_OBJ, R2
 10$:	movb	C_OBJ_STATE(R0), (R1)+
 	mov	C_OBJ_Y(R0), R3
 	bic	#^B1111111100001111, R3
@@ -161,7 +161,7 @@ LoadLevelO1:
 	asl	R1
 	asl	R1
 	add	#ObjMap, R1
-	mov	#4., R2
+	mov	#C_MAX_OBJ, R2
 10$:	movb	(R1)+, R5			; type of object
 	mov	R5, C_OBJ_STATE(R0)
 	movb	(R1)+, R3			; coords as offset in map [0..255]
@@ -196,7 +196,7 @@ DrawAll:
 	beq	20$
 	call	BufferSprite
 20$:	add	#C_OBJ_SIZE, ObjAddr
-	cmp	ObjAddr, #C_MAX_OBJ+C_OBJ_SIZE + Objects
+	cmp	ObjAddr, #C_MAX_OBJ*C_OBJ_SIZE + Objects
 	blo	10$
 	; Player
 	mov	#Player, R0
@@ -231,6 +231,9 @@ PlayerWalking:
 	tst	PlayerMoved
 	beq	PSprApplyDir
 	mov	#C_SPR_MARIO_R1, R0
+	bit	#^B0000000000000100, PlayerMovNum
+	beq	PSprApplyDir
+	mov	#04.*128.+C_SPR_MARIO_R1, R0
 ; apply dir of player
 PSprApplyDir =: .
 	tst	Player + C_OBJ_DIR		; facing left?
@@ -434,6 +437,7 @@ TryMoveR1 =: .+2
 	call	CheckSolidPoint
 	beq	10$
 	add	R1, Player + C_OBJ_X
+	inc	PlayerMovNum
 	inc	PlayerMoved
 	return
 10$:	; maybe we are at a door
@@ -656,9 +660,9 @@ AnimateTiles:
 	bitb	#^B1, LevelMap(R4)
 	beq	30$
 	clr	AniOnce
-	jmp	AddToEmpty
+	br	AddToEmpty
 30$:	incb	LevelMap(R4)
-	movb	#1, TBufStat(R0)		; 1 - because 1) show second 2) clear
+	clrb	TBufStat(R4)
 99$:	return
 
 
@@ -666,6 +670,7 @@ AnimateTiles:
 ; also remove it from level map
 ; R4 - offset in map
 AddToEmpty:
+	clrb	TBufStat(R4)
 	add	#LevelMap, R4
 	clrb	(R4)
 	; try remove from animated
@@ -695,7 +700,7 @@ PrintCoins:
 	mov	Coins, R0
 	mov	#MsgCoinsNum+1, R1
 	call	PrintNum00
-	call	PrintSp
+	call	Print
 	.word	15.*16.+4.*C_SCRWID+16.+C_VADDR
 	.word	MsgCoinsNum
 	return
@@ -716,7 +721,10 @@ UpdateScreen:
 	return
 100$:	; get tile addr
 	movb	TBufTile-TBufStat(R5), R0	; R0 - tile # (0..127 max)
-	swab	R0
+	cmp	R0, #C_TILE_EXT_MIN		; is it custom tile?
+	bhis	110$				; yes
+	movb	LevelMap-TBufStat(R5), R0	; else using LevelMap for tile
+110$:	swab	R0
 	asr	R0
 	asr	R0				; *64 (tile size)
 	add	#TileData000, R0		; R0 - tile addr
@@ -914,7 +922,7 @@ DrawUpperRight:
 	mov	DrawDX2, DULofsTo
 	mov	DrawDX2, DULofsFrom
 	; draw
-	jmp	DULdraw
+	br	DULdraw
 
 
 ; draw lower left corner
@@ -938,7 +946,7 @@ DrawLowerLeft:
 	mov	DrawDX1, DULofsTo
 	mov	DrawDX1, DULofsFrom
 	; draw
-	jmp	DULdraw
+	br	DULdraw
 
 
 ; draw lower right corner
@@ -964,88 +972,69 @@ DrawLowerRight:
 	mov	DrawDX2, DULofsTo
 	mov	DrawDX2, DULofsFrom
 	; draw
-	jmp	DULdraw
+	br	DULdraw
 
 
 ; mask words for coloring
 PriColorsTbl:	.word	^B1111111111111111, ^B1010101010101010, ^B0101010101010101, ^B0000000000000000
-
-; unpack font byte R4 -> font word R4
-UnpFont:
-	mov	R0, -(SP)
-	mov	R1, -(SP)
-	mov	#8., R1
-	clr	R0
-10$:	ror	R4
-	ror	R0
-	asr	R0
-	sob	R1, 10$
-	mov	R0, R4
-	mov	(SP)+, R1
-	mov	(SP)+, R0
-	return
+FontData2 	=: 112276 ; ROM font data in BK0010 (just for info)
 
 ; print string with addrs after call
-; call PrintSp
+; call Print
 ; .word VAddr
 ; .word MsgAddr
-PrintSp:
-	mov	(SP), R0
+Print:	mov	(SP), R0
 	mov	(R0)+, PrintVaddr
 	mov	(R0)+, R0
-	call	Print
 	add	#4, (SP)
-	return
-
-FontData2 =: 112276;
 
 ; print string
-; R0 - string
-; return R0 - next string addr
-Print:	mov	R1, -(SP)
-	mov	R2, -(SP)
-	mov	R3, -(SP)
-	mov	R4, -(SP)
-	mov	R5, -(SP)
+; R0 - string, PrintVaddr - vaddr
+; return R0 - next string addr, advance vaddr to next row
 PrintVaddr =: .+2
-	mov	#40000, R5
+	mov	#C_VADDR, R5
 10$:	movb	(R0)+, R1
 	beq	90$
-	cmp	R1, #3.			; is it special symbol
+	; change font color mask with <0>, <1>, <2>
+	cmp	R1, #3.
 	bhi	20$
-	; change font color mask
 	asl	R1
-	mov	PriColorsTbl(R1), R3
+	mov	PriColorsTbl(R1), 01$+2
 	br	10$
-20$:	sub	#'0, R1			; relative to '0'
+20$:	; check underflow
+	sub	#'0, R1			; relative to '0'
 	bge	30$
 	mov	#16., R1		; any chars below '0' converted to #16 (here its a space)
-30$:	mov	R1, R2
+30$:	; compute font addr
+	mov	R1, R2
 	asl	R1			; *7 bytes (character font size)
 	asl	R1
 	asl	R1
 	sub	R2, R1
 FontDataAddr =: .+2
 	add	#FontData, R1		; R1 = font data
-	mov	#7., R2
+	; print char cycle
+	mov	#7., 02$+2
 40$:	clr	R4
 	bisb	(R1)+, R4
-	call	UnpFont
-	bic	R3, R4
-	movb	R4, (R5)+
-	swab	R4
-	movb	R4, (R5)+
-	; mov	R4, (R5)
+	; unpack font byte R4 -> font word R3
+	mov	#8., R2
+	clr	R3
+50$:	ror	R4
+	ror	R3
+	asr	R3
+	sob	R2, 50$
+01$:	bic	#000000, R3		; apply color
+	movb	R3, (R5)+
+	swab	R3
+	movb	R3, (R5)+
 	add	#C_SCRWID-2, R5
-	sob	R2, 40$
+02$:	dec	#000000
+	bne	40$
+	; char cycle ends
 	sub	#C_SCRWID*7.-2, R5	; advance vaddr
 	br	10$
 90$:	add	#10.*C_SCRWID, PrintVaddr
-	mov	(SP)+, R5
-	mov	(SP)+, R4
-	mov	(SP)+, R3
-	mov	(SP)+, R2
-	mov	(SP)+, R1
 	return
 
 
@@ -1166,28 +1155,28 @@ Unpack:	clr	R2
 ; types: 00-empty, 02-stand, 03-solid
 TileType:	.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
 		.byte	03, 00, 00, 00, 00, 00, 00, 00, 00, 00
-		.byte	03, 03, 00, 02, 02, 02, 02, 02, 02, 00
+		.byte	03, 03, 00, 02, 02, 00, 00, 02, 02, 00
 
 ; tiles data
 @include tiles.mac
-
-C_TILE_COIN	=: 12.
-C_TILE_DOOR	=: 10.
 
 ; minimal ext tile #
 C_TILE_EXT_MIN =: . - TileData000  / 64.
 
 ; extra 16 tiles data for drawing (max) 4 sprites
-TileDataExt:	.blkw	64.*16.
+TileDataExt:	.blkb	64.*16.
+
+C_TILE_COIN	=: 12.
+C_TILE_DOOR	=: 10.
 
 ; sprites data
 @include sprites.mac
 
 C_SPR_MARIO_R0	=: 00. * 128. + SpriteData000
 C_SPR_MARIO_R1	=: 04. * 128. + SpriteData000
-C_SPR_MARIO_J0	=: 08. * 128. + SpriteData000
-C_SPR_GUMBA	=: 12. * 128. + SpriteData000
-C_SPR_SHROOM	=: 14. * 128. + SpriteData000
+C_SPR_MARIO_J0	=: 12. * 128. + SpriteData000
+C_SPR_GUMBA	=: 16. * 128. + SpriteData000
+C_SPR_SHROOM	=: 18. * 128. + SpriteData000
 
 ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 
@@ -1204,7 +1193,8 @@ FrameCnt:	.word	0			; frames counter
 Level:		.word	0			; level #
 PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
-PlayerMoved:	.word	0
+PlayerMoved:	.word	0			; is player moved when walking?
+PlayerMovNum:	.word	0			; walking animation num
 JumpVelIdx:	.word	0
 ObjAddr:	.word	0			; addr for obj processing
 Coins:		.word	0
@@ -1232,10 +1222,10 @@ C_OBJ_WORD	=: 16				; additional word for something (depends on object)
 C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2
 
 Player:		.blkb	C_OBJ_SIZE		; player object
-Objects:	.blkw	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
+Objects:	.blkb	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
 ObjMap:		.blkb	4*4*C_MAX_OBJ*2		; all objects for all levels [type],[coord]
 MakeEmpty:	.blkb	4*4*C_MAX_EMPTY		; to make empty tiles after loading
-TilesAni:	.blkw	C_MAX_ANI+1		; animated tiles addrs (absolute)
+TilesAni:	.blkw	C_MAX_ANI+1		; animated tiles addrs (absolute in LevelMap)
 LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level map
 TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles stat bytes
 TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles to draw
