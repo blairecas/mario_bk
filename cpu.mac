@@ -249,34 +249,29 @@ FallTableDY:	.byte	0
 
 ; player is jumping
 PlayerJumping:
-	mov	JumpVelIdx, R1
-	inc	JumpVelIdx
+	mov	JumpIdx, R1
+	inc	JumpIdx
 	movb	JumpTableDY(R1), R1		; DY for jumping
-	beq	40$				; it's zero - switch to falling
+	bne	10$
+	; transit to falling
+	mov	#C_STA_FALLING, Player + C_OBJ_STATE
+	inc	JumpIdx
+	br	90$
 10$:	; check solid block above (1)
 	mov	Player + C_OBJ_X, R2
 	mov	Player + C_OBJ_Y, R3
 	sub	R1, R3
-	bmi	40$				; too high - fall then
+	bmi	90$				; too high
 	call	CheckSolidPoint
-	bne	50$
-30$:	; decrease DY and maybe transit to falling
-	dec	R1
-	bne	10$
-40$:	mov	#C_STA_FALLING, Player + C_OBJ_STATE
-	mov	#FallTableDY-JumpTableDY+1, JumpVelIdx
-	br	90$
-50$:	; check solid block above (2)
+	beq	90$
+	; check solid block above (2)
 	add	#13., R2
 	call	CheckSolidPoint
-	beq	30$
+	beq	90$
 	; moving up
 	sub	R1, Player + C_OBJ_Y
 90$:	; right and left
 	call	KeysRightLeft
-	br	JumpFallSprites
-99$:	return
-
 
 ; set sprites for jump and fall
 JumpFallSprites:
@@ -286,10 +281,10 @@ JumpFallSprites:
 
 ; player is falling
 PlayerFalling:
-	dec	JumpVelIdx
+	dec	JumpIdx
 	bpl	10$
-	clr	JumpVelIdx
-10$:	mov	JumpVelIdx, R1
+	clr	JumpIdx
+10$:	mov	JumpIdx, R1
 	movb	JumpTableDY(R1), R1
 20$:	; check fallable block below (1)
 	mov	Player + C_OBJ_X, R2
@@ -341,7 +336,7 @@ TransJumping:
 	beq	90$
 	; bic	JoyUp, JoyCur			; prevent 'always jumping'
 	mov	#C_STA_JUMPING, Player + C_OBJ_STATE
-	clr	JumpVelIdx
+	clr	JumpIdx
 	tst	(PC)+
 90$:	sec
 	return
@@ -370,7 +365,7 @@ TransFalling:
 	bne	90$
 12$:	inc	Player + C_OBJ_Y		; initiate falling from 'stand'
 20$:	; set to 'falling'
-	mov	#FallTableDY-JumpTableDY, JumpVelIdx
+	mov	#FallTableDY-JumpTableDY, JumpIdx
 	mov	#C_STA_FALLING, Player + C_OBJ_STATE
 	tst	(PC)+
 90$:	sec
@@ -1195,7 +1190,7 @@ PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0			; is player moved when walking?
 PlayerMovNum:	.word	0			; walking animation num
-JumpVelIdx:	.word	0
+JumpIdx:	.word	0
 ObjAddr:	.word	0			; addr for obj processing
 Coins:		.word	0
 AniOnce:	.word	0			; animate once offset
