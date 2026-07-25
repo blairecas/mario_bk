@@ -43,7 +43,7 @@ Menu:	call	FadeScreen
 
 ; prepare playing from start, init vars, load first level etc
 Prep:	; vars
-	; TODO: clear by cycle
+	; TODO: clear by cycle?
 	clr	Level
 	clr	Coins
 	clr	KeyRed
@@ -58,17 +58,14 @@ Prep:	; vars
 	mov	#C_MAX_EMPTY*4*4, R1
 	clrb	(R0)+
 	sob	R1, .-2
-	; player starting 
+	; player starting (fill save object)
 	mov	#06.*16., Player + C_OBJ_X
 	mov	#13.*16., Player + C_OBJ_Y
 	clr	Player + C_OBJ_DIR
 	clr	Player + C_OBJ_STATE
+	mov	#C_SPR_MARIO_R0, Player + C_OBJ_IDATA
 	; prepare level
 	call	LoadLevel
-	; print something on screen
-	call	Print
-	.word	15.*16.+4.*C_SCRWID+2.+C_VADDR
-	.word	MsgCoins
 
 ; play cycle
 Play:	inc	FrameCnt
@@ -77,7 +74,12 @@ Play:	inc	FrameCnt
 	call	PlayerProcess
 	call	PlayerHitTile
 	call	ObjectsProcess
+	call	PlayerHitObj
 	call	DrawAll
+	; maybe save player data
+	tst	NeedSave
+	beq	Play
+	call	SavePlayer
 	br	Play
 
 
@@ -186,26 +188,49 @@ LoadLevelO1:
 LoadLevelV:
 	clr	AniOnce
 	mov	Level, PrevLevel
-	return
+	mov	PC, NeedSave
+	jmp	PrintStatus
 
 
-; test
+; draw objects and player
 DrawAll:
 	mov	#C_TILE_EXT_MIN, TileExtCur
 	; Objects
-	mov	#Objects, ObjAddr
-10$:	mov	ObjAddr, R0
-	tst	C_OBJ_STATE(R0)
+	mov	#Objects, R0
+10$:	tst	C_OBJ_STATE(R0)
 	beq	20$
+	mov	R0, -(SP)
 	call	BufferSprite
-20$:	add	#C_OBJ_SIZE, ObjAddr
-	cmp	ObjAddr, #C_MAX_OBJ*C_OBJ_SIZE + Objects
+	mov	(SP)+, R0
+20$:	add	#C_OBJ_SIZE, R0
+	cmp	R0, #C_MAX_OBJ*C_OBJ_SIZE + Objects
 	blo	10$
 	; Player
 	mov	#Player, R0
 	call	BufferSprite
 	; drawing
 	jmp	UpdateScreen
+
+
+; save player
+SavePlayer:
+	clr	NeedSave
+	mov	#Player, R0
+	mov	#PlayerSave, R1
+	mov	#C_OBJ_SIZE/2, R2
+	mov	(R0)+, (R1)+
+	sob	R2, .-2
+	return
+
+
+; restore player
+RestorePlayer:
+	mov	#Player, R0
+	mov	#PlayerSave, R1
+	mov	#C_OBJ_SIZE/2, R2
+	mov	(R1)+, (R0)+
+	sob	R2, .-2
+	return
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -497,7 +522,7 @@ CheckSolidPoint:
 ; tile take procedures
 HitTileTable:	.word	HitGreenKey, HitRedKey, HitCoin, HitCoin, HitCoin, HitCoin
 
-; check player hit coins, keys etc.
+; check player hit tiles (coins, keys etc.)
 PlayerHitTile:
 	mov	Player + C_OBJ_X, R4
 	mov	Player + C_OBJ_Y, R5
@@ -533,6 +558,43 @@ HitRedKey:
 	br	HitAnything
 
 
+; check player hit objects
+; they are 14 x 16, but we will check smaller size player
+PlayerHitObj:
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	add	#3, R2				; R2 - left
+	add	#3, R3				; R3 - top
+	mov	R2, R4
+	mov	R3, R5
+	add	#08., R4			; R4 - right
+	add	#10., R5			; R5 - bottom
+	mov	#Objects, R0
+10$:	tst	C_OBJ_STATE(R0)
+	beq	90$
+	; X
+	mov	C_OBJ_X(R0), R1
+	cmp	R1, R4
+	bhis	90$
+	add	#14., R1
+	cmp	R1, R2
+	blos	90$
+	; Y
+	mov	C_OBJ_Y(R0), R1
+	cmp	R1, R5
+	bhis	90$
+	add	#16., R1
+	cmp	R1, R3
+	blos	90$
+	; have intersection
+	call	FadeScreen
+	clr	JoyCur				; 'release' joy input
+	call	RestorePlayer
+	jmp	LoadLevel			; reset level
+90$:	add	#C_OBJ_SIZE, R0
+	cmp	R0, #C_MAX_OBJ*C_OBJ_SIZE+Objects
+	blo	10$
+	return
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -542,13 +604,14 @@ HitRedKey:
 OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess
 
 ObjectsProcess:
-	mov	#Objects, ObjAddr
-10$:	mov	ObjAddr, R0
-	mov	C_OBJ_STATE(R0), R0		; type of object
-	asl	R0
-	call	@OProcTable(R0)
-	add	#C_OBJ_SIZE, ObjAddr
-	cmp	ObjAddr, #C_MAX_OBJ*C_OBJ_SIZE + Objects
+	mov	#Objects, R5
+10$:	mov	C_OBJ_STATE(R5), R1		; type of object
+	asl	R1
+	mov	R5, -(SP)
+	call	@OProcTable(R1)
+	mov	(SP)+, R5
+	add	#C_OBJ_SIZE, R5
+	cmp	R5, #C_MAX_OBJ*C_OBJ_SIZE + Objects
 	blo	10$
 RetAdr =: .
 	return
@@ -604,17 +667,16 @@ ObjLookAround:
 40$:	return		
 
 
-; movement DX DY by dir (1px)
-MoveDXT:	.word	+1, +0, -1, +0
-MoveDYT:	.word	+0, +1, +0, -1
+; gumba movt by iteration (it must jump/fall for better look)
+MoveGumDYT:	.byte	+0, +0, +0, +0, +1, +1, +2, +2, +3, +3, +4, +0, +0, +0, +0, +0 ; DY fall
+		.byte	-0, -0, -4, -4, -3, -3, -2, -2, -1, -1, +1, +1, +2, +0, +0, +0 ; DY jump
 ; movement DX DY by dir (2px)
-Move2DXT:	.word	+2, +0, -2, +0
-Move2DYT:	.word	+0, +2, +0, -2
+Move2DXT:	.byte	+2, +0, -2, +0
+Move2DYT:	.byte	+0, +2, +0, -2
 
-
-; gumba 
+; gumba, he is moving around, can jump and fall
+; R5 - obj addr
 GumbaProcess:
-	mov	ObjAddr, R5
 	; are we need to check directions
 	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
 	bitb	#^B1111, C_OBJ_DIR+1(R5)	; check iteration #0 of 16
@@ -638,19 +700,36 @@ GumbaProcess:
 	tstb	ObjCanMove(R0)
 	beq	10$
 100$:	; moving in dir (R0)
-	movb	R0, C_OBJ_DIR+0(R5)
+	movb	R0, C_OBJ_DIR+0(R5)		; save (maybe new) dir
+	bit	#1, R0				; are we jumping?
+	beq	110$				; nope
+	; gumba jump/fall
+	dec	R0
 	asl	R0
-	add	MoveDXT(R0), C_OBJ_X(R5)
-	add	MoveDYT(R0), C_OBJ_Y(R5)
+	asl	R0
+	asl	R0
+	movb	C_OBJ_DIR+1(R5), R1		; iteration #
+	bic	#^B1111111111110000, R1		; clean it
+	add	R1, R0				; add dir switching jump/fall
+	movb	MoveGumDYT(R0), R0
+	add	R0, C_OBJ_Y(R5)
+	br	190$
+110$:	; gumba horizontal
+	mov	#1, R1
+	tst	R0
+	beq	120$
+	neg	R1
+120$:	add	R1, C_OBJ_X(R5)
 	; increase iteration
-	incb	C_OBJ_DIR+1(R5)
+190$:	incb	C_OBJ_DIR+1(R5)
 	return
 
 
 ; // Shroom ///////////////////////////////////////////////////////////////////
 
+; shroom, just moving left and right
+; R5 - obj addr
 ShroomProcess:
-	mov	ObjAddr, R5
 	; are we need to check directions
 	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
 	bitb	#^B111, C_OBJ_DIR+1(R5)		; check iteration #0 of 8
@@ -663,9 +742,10 @@ ShroomProcess:
 	bic	#^B1111111111111100, R0
 100$:	; moving in dir (R0)
 	movb	R0, C_OBJ_DIR+0(R5)
-	asl	R0
-	add	Move2DXT(R0), C_OBJ_X(R5)
-	add	Move2DYT(R0), C_OBJ_Y(R5)
+	movb	Move2DXT(R0), R1
+	add	R1, C_OBJ_X(R5)
+	movb	Move2DYT(R0), R1
+	add	R1, C_OBJ_Y(R5)
 	; increase iteration
 	incb	C_OBJ_DIR+1(R5)
 	return
@@ -706,7 +786,7 @@ AnimateTiles:
 ; also remove it from level map
 ; R4 - offset in map
 AddToEmpty:
-	clrb	TBufStat(R4)
+	clrb	TBufStat(R4)			; need to redraw it
 	add	#LevelMap, R4
 	clrb	(R4)
 	; try remove from animated
@@ -733,18 +813,27 @@ AddToEmpty:
 
 ; print status bar
 PrintStatus:
-	; TODO: print keys
-	; print coins (>10 - red colored)
-	movb	#2, MsgCoinsNum
+	; set keys
+	movb	#40, MsgItemGKey+1		; unset green
+	movb	#40, MsgItemRKey+1		; unset red
+	tst	KeyGreen
+	beq	10$
+	movb	#'^, MsgItemGKey+1
+10$:	tst	KeyRed
+	beq	20$
+	movb	#'^, MsgItemRKey+1
+20$:	; set coins (>10 - red colored)
+	movb	#2, MsgCoins
 	mov	Coins, R0
 	cmp	R0, #10.
-	blo	10$
-	movb	#3, MsgCoinsNum
-10$:	mov	#MsgCoinsNum+1, R1
+	blo	100$
+	movb	#3, MsgCoins
+100$:	mov	#MsgCoins+1, R1
 	call	PrintNum00
+	; print status line
 	call	Print
-	.word	15.*16.+4.*C_SCRWID+16.+C_VADDR
-	.word	MsgCoinsNum
+	.word	15.*16.+4.*C_SCRWID+04.+C_VADDR
+	.word	MsgStatus
 	return
 
 
@@ -1242,16 +1331,21 @@ TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0			; is player moved when walking?
 PlayerMovNum:	.word	0			; walking animation num
 JumpIdx:	.word	0
-ObjAddr:	.word	0			; addr for obj processing
 AniOnce:	.word	0			; animate once offset
 Level:		.word	0			; level #
 PrevLevel:	.word	177777			; previous level #
 Coins:		.word	0
 KeyRed:		.word	0			; have red key
 KeyGreen:	.word	0			; have green key
+NeedSave:	.word	0			; need save player data (after draw all)
 
-MsgCoins:	.ascii	<1>"COINS: "
-MsgCoinsNum:	.asciz	<2>"00"
+MsgStatus:	.ascii	<1>"\"
+MsgCoins:	.ascii	<2>"00"
+		.ascii	<1>" ["
+MsgItemGKey:	.ascii	<2>" "
+MsgItemRKey:	.ascii	<3>" "
+		.ascii	<1>"]"
+		.byte	0
 		.even
 
 ; joystick bits (maybe redefined)
@@ -1272,6 +1366,7 @@ C_OBJ_WORD	=: 16				; additional word for something (depends on object)
 C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2
 
 Player:		.blkb	C_OBJ_SIZE		; player object
+PlayerSave:	.blkb	C_OBJ_SIZE		; for saving player entering next level
 Objects:	.blkb	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
 ObjMap:		.blkb	4*4*C_MAX_OBJ*2		; all objects for all levels [type],[coord]
 MakeEmpty:	.blkb	4*4*C_MAX_EMPTY		; to make empty tiles after loading

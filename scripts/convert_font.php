@@ -67,7 +67,7 @@
             $n++; if ($n<7) fputs($f, ", "); else { $n=0; fputs($f, "\n"); }
         }
     }
-    fputs($f, "\n");
+    fputs($f, "\n\t.even\n");
     fclose($f);
 
 
