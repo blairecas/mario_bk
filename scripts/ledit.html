@@ -20,7 +20,7 @@ textarea { width:98%; height:320px; }
     width:32px; height:32px;
     background-image: url('../graphics/Tiles.png');
     background-repeat: no-repeat;
-    background-size: 320px 96px;
+    background-size: 320px 128px;
     text-align: center;
     vertical-align: middle;
 }
@@ -321,7 +321,7 @@ function CopyFromText ()
         if (mode == 1)
         {
             let arr = sline.split(/[^\d]+/).filter((a) => a);
-            for (let k=0; k<arr.length && k<=4; k++) Objects[copyYto][copyXto][k] = parseInt(arr[k], 10);
+            for (let k=0; k<arr.length && k<8; k++) Objects[copyYto][copyXto][k] = parseInt(arr[k], 10);
             copyXto++;
             if ((copyXto % CGL_LEV_DX) == 0) {
                 copyXto = 0;

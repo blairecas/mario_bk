@@ -42,7 +42,12 @@ Menu:	call	FadeScreen
 
 
 ; prepare playing from start, init vars, load first level etc
-Prep:	clr	Level
+Prep:	; vars
+	; TODO: clear by cycle
+	clr	Level
+	clr	Coins
+	clr	KeyRed
+	clr	KeyGreen
 	mov	#177777, PrevLevel
 	; unpack objects
 	mov	#Obj00, R0
@@ -58,8 +63,6 @@ Prep:	clr	Level
 	mov	#13.*16., Player + C_OBJ_Y
 	clr	Player + C_OBJ_DIR
 	clr	Player + C_OBJ_STATE
-	; vars
-	clr	Coins
 	; prepare level
 	call	LoadLevel
 	; print something on screen
@@ -438,14 +441,26 @@ TryMoveR1 =: .+2
 10$:	; maybe we are at a door
 	; now R4 - offset in map
 	movb	LevelMap(R4), R5		; R5 tile #
-	cmpb	R5, #C_TILE_DOOR
-	bne	99$
-	cmp	Coins, #4
+	; green door
+	cmp	R5, #C_TILE_DOORG		; green door? (opens with green key or 10 coins)
+	bne	100$
+	tst	KeyGreen
+	beq	20$
+	clr	KeyGreen
+	br	90$
+20$:	cmp	Coins, #10.
 	blo	99$
-	sub	#4, Coins
-	mov	R4, AniOnce			; animate door
-	call	PrintCoins
+	sub	#10., Coins
+90$:	mov	R4, AniOnce			; animate (open) door
+	jmp	PrintStatus
 99$:	return
+100$:	; red door
+	cmpb	R5, #C_TILE_DOORR
+	bne	99$
+	tst	KeyRed
+	beq	99$
+	clr	KeyRed
+	br	90$
 
 
 ; number of tile types after checking
@@ -479,21 +494,44 @@ CheckSolidPoint:
 	return
 
 
+; tile take procedures
+HitTileTable:	.word	HitGreenKey, HitRedKey, HitCoin, HitCoin, HitCoin, HitCoin
+
 ; check player hit coins, keys etc.
 PlayerHitTile:
 	mov	Player + C_OBJ_X, R4
 	mov	Player + C_OBJ_Y, R5
+	add	#7., R4
+	add	#8., R5
 	call	GetTileAtR4R5
-	cmp	R5, #C_TILE_COIN
+	; are we on hittable tile
+	cmp	R5, #C_TILE_KEYG
 	blo	10$
-	cmp	R5, #C_TILE_COIN+4
-	bhis	10$
-	; got coin - remove it from map, put at 'empty' table
-	inc	Coins
-	call	AddToEmpty
-	jmp	PrintCoins
+	cmp	R5, #C_TILE_COIN+3
+	bhi	10$
+	sub	#C_TILE_KEYG, R5
+	asl	R5
+	jmp	@HitTileTable(R5)
 10$:	;
 	return
+
+; got a coin
+HitCoin:	
+	inc	Coins
+HitAnything:
+	call	AddToEmpty
+	jmp	PrintStatus
+
+; got green key
+HitGreenKey:
+	inc	KeyGreen
+	br	HitAnything
+
+; got red key
+HitRedKey:
+	inc	KeyRed
+	br	HitAnything
+
 
 
 
@@ -546,6 +584,9 @@ ObjLookAround:
 	movb	C_FIELD_DX(R4), R3
 	cmpb	TileType(R3), #2		; is it climb type below?
 	bne	20$
+	movb	C_FIELD_DX+C_FIELD_DX(R4), R3	; under below must not be empty
+	tstb	TileType(R3)
+	beq	20$
 	incb	ObjCanMove+1			; can move down
 20$:	; check left
 	movb	-1(R4), R3
@@ -690,10 +731,16 @@ AddToEmpty:
 	return
 	
 
-; print coins number
-PrintCoins:
+; print status bar
+PrintStatus:
+	; TODO: print keys
+	; print coins (>10 - red colored)
+	movb	#2, MsgCoinsNum
 	mov	Coins, R0
-	mov	#MsgCoinsNum+1, R1
+	cmp	R0, #10.
+	blo	10$
+	movb	#3, MsgCoinsNum
+10$:	mov	#MsgCoinsNum+1, R1
 	call	PrintNum00
 	call	Print
 	.word	15.*16.+4.*C_SCRWID+16.+C_VADDR
@@ -1059,7 +1106,9 @@ FadeScreen:
 	ror	R0
 	bcc	20$
 	xor	R1, R0
-20$:	clr	C_VADDR(R0)
+20$:	asl	R0
+	clr	C_VADDR(R0)
+	asr	R0
 	sob	R2, 10$
 	clr	C_VADDR
 	return
@@ -1149,8 +1198,9 @@ Unpack:	clr	R2
 
 ; types: 00-empty, 02-stand, 03-solid
 TileType:	.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
-		.byte	03, 00, 00, 00, 00, 00, 00, 00, 00, 00
-		.byte	03, 03, 00, 02, 02, 00, 00, 02, 02, 00
+		.byte	03, 00, 03, 00, 00, 00, 00, 00, 00, 00
+		.byte	03, 03, 02, 02, 00, 00, 02, 02, 02, 00
+		.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
 
 ; tiles data
 @include tiles.mac
@@ -1161,8 +1211,11 @@ C_TILE_EXT_MIN =: . - TileData000  / 64.
 ; extra 16 tiles data for drawing (max) 4 sprites
 TileDataExt:	.blkb	64.*16.
 
-C_TILE_COIN	=: 12.
-C_TILE_DOOR	=: 10.
+C_TILE_DOORG	=: 10.
+C_TILE_DOORR	=: 12.
+C_TILE_KEYG	=: 30.
+C_TILE_KEYR	=: 31.
+C_TILE_COIN	=: 32.
 
 ; sprites data
 @include sprites.mac
@@ -1183,17 +1236,19 @@ ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
 
-; TODO: set them in-place
+; TODO: set some of them in-place, clear others with start
 FrameCnt:	.word	0			; frames counter
-Level:		.word	0			; level #
-PrevLevel:	.word	0			; previous level #
 TileExtCur:	.word	0			; current additional tile #
 PlayerMoved:	.word	0			; is player moved when walking?
 PlayerMovNum:	.word	0			; walking animation num
 JumpIdx:	.word	0
 ObjAddr:	.word	0			; addr for obj processing
-Coins:		.word	0
 AniOnce:	.word	0			; animate once offset
+Level:		.word	0			; level #
+PrevLevel:	.word	177777			; previous level #
+Coins:		.word	0
+KeyRed:		.word	0			; have red key
+KeyGreen:	.word	0			; have green key
 
 MsgCoins:	.ascii	<1>"COINS: "
 MsgCoinsNum:	.asciz	<2>"00"
