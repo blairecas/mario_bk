@@ -42,28 +42,20 @@ Menu:	call	FadeScreen
 
 
 ; prepare playing from start, init vars, load first level etc
-Prep:	; vars
-	; TODO: clear by cycle?
-	clr	Level
-	clr	Coins
-	clr	KeyRed
-	clr	KeyGreen
+Prep:	; zero zeroable
+	mov	#ZeroData, R0
+	mov	#End-ZeroData/2, R1
+	clr	(R0)+
+	sob	R1, .-2
+	; exceptions (non-zero)
 	mov	#177777, PrevLevel
+	mov	#06.*16., Player + C_OBJ_X
+	mov	#13.*16., Player + C_OBJ_Y
+	mov	#C_SPR_MARIO_R0, Player + C_OBJ_IDATA
 	; unpack objects
 	mov	#Obj00, R0
 	mov	#ObjMap, R1
 	call	Unpack
-	; clear 'empty' lists
-	mov	#MakeEmpty, R0
-	mov	#C_MAX_EMPTY*4*4, R1
-	clrb	(R0)+
-	sob	R1, .-2
-	; player starting (fill save object)
-	mov	#06.*16., Player + C_OBJ_X
-	mov	#13.*16., Player + C_OBJ_Y
-	clr	Player + C_OBJ_DIR
-	clr	Player + C_OBJ_STATE
-	mov	#C_SPR_MARIO_R0, Player + C_OBJ_IDATA
 	; prepare level
 	call	LoadLevel
 
@@ -79,9 +71,13 @@ Play:	inc	FrameCnt
 	; maybe save player data
 	tst	NeedSave
 	beq	Play
-	call	SavePlayer
+	clr	NeedSave
+	mov	#Player, R0
+	mov	#PlayerSave, R1
+	mov	#C_OBJ_SIZE/2, R2
+	mov	(R0)+, (R1)+
+	sob	R2, .-2
 	br	Play
-
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -184,11 +180,16 @@ LoadLevelO1:
 	mov	ObjDefSpr(R5), C_OBJ_IDATA(R0)
 	add	#C_OBJ_SIZE, R0
 	sob	R2, 10$
-; prepare vars
+; prepare vars, draw status line
 LoadLevelV:
 	clr	AniOnce
 	mov	Level, PrevLevel
 	mov	PC, NeedSave
+	mov	#^B1000100010001000, R0
+	mov	#15.*C_SCRWID+C_VADDR, R1
+	mov	#C_SCRWID/2, R2
+	mov	R0, (R1)+
+	sob	R2, .-2
 	jmp	PrintStatus
 
 
@@ -212,17 +213,6 @@ DrawAll:
 	jmp	UpdateScreen
 
 
-; save player
-SavePlayer:
-	clr	NeedSave
-	mov	#Player, R0
-	mov	#PlayerSave, R1
-	mov	#C_OBJ_SIZE/2, R2
-	mov	(R0)+, (R1)+
-	sob	R2, .-2
-	return
-
-
 ; restore player
 RestorePlayer:
 	mov	#Player, R0
@@ -237,26 +227,61 @@ RestorePlayer:
 ; // Player processing
 ; /////////////////////////////////////////////////////////////////////////////
 
+JumpTableDY:	.byte	4, 4, 3, 3, 2, 2, 1, 1
+FallTableDY:	.byte	0
+		.even
+
 PStateTable:	.word	PlayerWalking, PlayerFalling, PlayerJumping
 
 PlayerProcess:
 	mov	Player + C_OBJ_STATE, R0
 	asl	R0
-	call	@PStateTable(R0)
-	return
+	jmp	@PStateTable(R0)
 
 
 ; walking mode
 PlayerWalking:
-	; check transitions - order MATTERS 
-	call	TransJumping
-	bcc	99$
-	call	TransFalling			; no bcc after this, it's intentional
-	; set playerDX from keys and process it
+	;
+	; check transition to jumping
+	;
+	bit	JoyUp, JoyCur
+	beq	10$
+	mov	#C_STA_JUMPING, Player + C_OBJ_STATE
+	clr	JumpIdx
+	jmp	PlayerJumping
+	;
+10$:	; check transition to falling
+	;
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	add	#16., R3			; Y-coord 1px under feet
+	; check tile below (1)
+	call	CheckSolidPoint			; returns R5 - tile type
+	beq	40$				; solid below - can't fall at all
+	; free/stand below
+	bit	JoyDown, JoyCur			; do not check if down is pressed
+	bne	20$
+	tst	R5				; (R5 tile type) something is below?
+	bne	40$				; yes - can't fall
+20$:	; check tile below (2)
+	add	#13., R2
+	call	CheckSolidPoint
+	beq	40$
+	bit	JoyDown, JoyCur
+	bne	30$
+	tst	R5
+	bne	40$
+30$:	inc	Player + C_OBJ_Y		; initiate falling from 'stand'
+	; set to 'falling'
+	mov	#FallTableDY-JumpTableDY, JumpIdx
+	mov	#C_STA_FALLING, Player + C_OBJ_STATE
+	jmp	PlayerFalling
+	;
+40$:	; walking then
+	;
 	call	KeysRightLeft
-	; walking sprites
 	mov	#C_SPR_MARIO_R0, R0		; standing sprite facing right
-	tst	PlayerMoved
+	tst	PlayerMoved			; was it really moved?
 	beq	PSprApplyDir
 	mov	#C_SPR_MARIO_R1, R0
 	bit	#^B0000000000000100, PlayerMovNum
@@ -265,15 +290,11 @@ PlayerWalking:
 ; apply dir of player
 PSprApplyDir =: .
 	tst	Player + C_OBJ_DIR		; facing left?
-	beq	40$				; no
+	beq	90$				; no
 	add	#256., R0			; advance 2 sprites (turn to left)
-40$:	mov	R0, Player + C_OBJ_IDATA
+90$:	mov	R0, Player + C_OBJ_IDATA
 99$:	return
 
-
-JumpTableDY:	.byte	4, 4, 3, 3, 2, 2, 1, 1
-FallTableDY:	.byte	0
-		.even
 
 ; player is jumping
 PlayerJumping:
@@ -358,48 +379,6 @@ PlayerFalling:
 	jmp	LoadLevel
 
 
-; check transition to jumping (up key was pressed)
-TransJumping:
-	bit	JoyUp, JoyCur
-	beq	90$
-	; bic	JoyUp, JoyCur			; prevent 'always jumping'
-	mov	#C_STA_JUMPING, Player + C_OBJ_STATE
-	clr	JumpIdx
-	tst	(PC)+
-90$:	sec
-	return
-
-
-; check transition to falling (passable block under player)
-TransFalling:
-	mov	Player + C_OBJ_X, R2
-	mov	Player + C_OBJ_Y, R3
-	add	#16., R3			; Y-coord 1px under feet
-	; check tile below (1)
-	call	CheckSolidPoint			; (!) do no modify R5 there
-	beq	90$				; solid below - can't fall at all
-	; free/stand below
-	bit	JoyDown, JoyCur			; do not check if down is pressed
-	bne	10$
-	tst	R5				; (R5 tile type) something is below?
-	bne	90$				; yes - can't fall
-10$:	; check tile below (2)
-	add	#13., R2
-	call	CheckSolidPoint
-	beq	90$
-	bit	JoyDown, JoyCur
-	bne	12$
-	tst	R5
-	bne	90$
-12$:	inc	Player + C_OBJ_Y		; initiate falling from 'stand'
-20$:	; set to 'falling'
-	mov	#FallTableDY-JumpTableDY, JumpIdx
-	mov	#C_STA_FALLING, Player + C_OBJ_STATE
-	tst	(PC)+
-90$:	sec
-	return
-
-
 ; process keys left/right
 KeysRightLeft:
 	clr	PlayerMoved
@@ -426,8 +405,8 @@ KeysRightLeft:
 	mov	#+2, R1
 	mov	#13., TryMoveR1
 	br	TryMoveR0
-50$:	;
-	; check pressed left
+	;
+50$:	; check pressed left
 	;
 	bit	JoyLeft, R5
 	beq	99$
@@ -832,7 +811,7 @@ PrintStatus:
 	call	PrintNum00
 	; print status line
 	call	Print
-	.word	15.*16.+4.*C_SCRWID+04.+C_VADDR
+	.word	04.*C_SCRWID+04.+C_VADDR
 	.word	MsgStatus
 	return
 
@@ -868,10 +847,10 @@ UpdateScreen:
 	asl	R1				; X to byte offset
 	bic	#^B1111111100001111, R2		; Y of tile * 16
 	swab	R2
-	sec					; for adding C_VADDR=40000
-	ror	R2				; sets C to 0
+	ror	R2
 	ror	R2
 	add	R1, R2
+	add	#16.*C_SCRWID+C_VADDR, R2
 	; R0 - tile addr, R2 - vaddr
 	mov	#C_SCRWID-4, R1
 	mov	#10, R3
@@ -987,17 +966,21 @@ DrawUpperLeft:
 	; compute dx-s
 	mov	(R0)+, R1			; X (byte)
 	bic	#^B1111111111111100, R1		; 0..3
-	mov	R1, DrawDX1
+DrawDX1 =: .+2
+	mov	R1, #000000
 	sub	#4, R1
 	neg	R1
-	mov	R1, DrawDX2
+DrawDX2 =: .+2
+	mov	R1, #000000
 	; compute dy-s
 	mov	(R0)+, R2			; Y (line)
 	bic	#^B1111111111110000, R2		; 0..15
-	mov	R2, DrawDY1
+DrawDY1 =: .+2
+	mov	R2, #000000
 	sub	#16., R2
 	neg	R2
-	mov	R2, DrawDY2
+DrawDY2 =: .+2
+	mov	R2, #000000
 	; draw from addr
 	mov	(R0)+, R0
 	; draw to addr
@@ -1026,10 +1009,6 @@ DULofsFrom =: .+2
 	mov	(SP)+, R0
 	return
 
-DrawDX1:	.word	0
-DrawDY1:	.word	0
-DrawDX2:	.word	0
-DrawDY2:	.word	0
 
 ; draw upper right corner
 ; R0 - spr data
@@ -1119,7 +1098,7 @@ Print:	mov	(SP), R0
 	mov	(R0)+, R0
 	add	#4, (SP)
 
-; print string
+; print string, font is 8x7
 ; R0 - string, PrintVaddr - vaddr
 ; return R0 - next string addr, advance vaddr to next row
 PrintVaddr =: .+2
@@ -1175,13 +1154,12 @@ FontDataAddr =: .+2
 
 ; Galois LFSR 16-bit
 ; -> R0
-Random:
-Lfsr16:	clc
+Random:	clc
 	ror	#126341
 	bcc	10$
 	mov	#^B1011010000000000, R0
-	xor	R0, Lfsr16+4
-10$:	mov	Lfsr16+4, R0
+	xor	R0, Random+4
+10$:	mov	Random+4, R0
 	return
 
 
@@ -1282,7 +1260,7 @@ Unpack:	clr	R2
 
 
 ; /////////////////////////////////////////////////////////////////////////////
-; // Gfx
+; // Gfx / levels
 ; /////////////////////////////////////////////////////////////////////////////
 
 ; types: 00-empty, 02-stand, 03-solid
@@ -1320,24 +1298,19 @@ ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
 ; font
 @include font.mac
 
+; packed levels and objects
+@include levels.mac
+
+; packed level addrs
+LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03
+		.word	Lev10, Lev11, Lev12, Lev13
+		.word	Lev20, Lev21, Lev22, Lev23
+		.word	Lev30, Lev31, Lev32, Lev33
+
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
-
-; TODO: set some of them in-place, clear others with start
-FrameCnt:	.word	0			; frames counter
-TileExtCur:	.word	0			; current additional tile #
-PlayerMoved:	.word	0			; is player moved when walking?
-PlayerMovNum:	.word	0			; walking animation num
-JumpIdx:	.word	0
-AniOnce:	.word	0			; animate once offset
-Level:		.word	0			; level #
-PrevLevel:	.word	177777			; previous level #
-Coins:		.word	0
-KeyRed:		.word	0			; have red key
-KeyGreen:	.word	0			; have green key
-NeedSave:	.word	0			; need save player data (after draw all)
 
 MsgStatus:	.ascii	<1>"\"
 MsgCoins:	.ascii	<2>"00"
@@ -1353,6 +1326,21 @@ JoyRight:	.word	C_JOY_RIGHT
 JoyDown:	.word	C_JOY_DOWN
 JoyLeft:	.word	C_JOY_LEFT
 JoyUp:		.word	C_JOY_UP
+
+ZeroData:	; vars that need to be zeroed from restart (except some)
+
+PrevLevel:	.word	177777			; previous level #
+Level:		.word	0			; level #
+Coins:		.word	0
+KeyRed:		.word	0			; have red key
+KeyGreen:	.word	0			; have green key
+PlayerMoved:	.word	0			; is player moved when walking?
+PlayerMovNum:	.word	0			; walking animation num
+NeedSave:	.word	0			; need save player data (after draw all)
+JumpIdx:	.word	0
+FrameCnt:	.word	0			; frames counter
+TileExtCur:	.word	0			; current additional tile #
+AniOnce:	.word	0			; animate once offset
 
 ; offsets in object
 C_OBJ_X4	=: 0				; X/4 (byte in screen line)
@@ -1375,12 +1363,5 @@ LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level map
 TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles stat bytes
 TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles to draw
 
-; packed levels and objects
-@include levels.mac
-
-LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03
-		.word	Lev10, Lev11, Lev12, Lev13
-		.word	Lev20, Lev21, Lev22, Lev23
-		.word	Lev30, Lev31, Lev32, Lev33
-
-End:	.end	Main
+End:	.word	123456
+	.end	Main
