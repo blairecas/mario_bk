@@ -7,8 +7,9 @@
 C_VADDR 	=: 40000			; video RAM addr
 C_SCRWID 	=: 100				; video line size in bytes
 
+C_FIELD_Y	=: 32.				; field draws from this Y
 C_FIELD_DX 	=: 16.				; (!) can't be changed
-C_FIELD_DY 	=: 16.				; (!) just for info
+C_FIELD_DY 	=: 14.				; 
 
 C_MAX_OBJ	=: 4.				; max num of moving objects for level
 C_MAX_ANI	=: 8.				; max num of animated tiles
@@ -25,6 +26,13 @@ C_JOY_DOWN	=: 004
 C_JOY_LEFT	=: 010
 C_JOY_FIRE	=: 060 				; 2 buttons 'fire' (40) and 'key A' (20)
 
+; keyboard codes
+C_KEY_UP	=: 32
+C_KEY_RIGHT	=: 31
+C_KEY_DOWN	=: 33
+C_KEY_LEFT	=: 10
+C_KEY_SPACE	=: 40
+
 ; object types
 C_GUMBA		=: 01
 C_SHROOM	=: 02
@@ -35,7 +43,8 @@ C_SHROOM	=: 02
 ; /////////////////////////////////////////////////////////////////////////////
 
 Main:	mov	#1000, SP
-
+	mov	#KbdInt, @#060
+	mov	#Kbd274, @#274
 
 ; main menu
 Menu:	call	FadeScreen
@@ -50,7 +59,7 @@ Prep:	; zero zeroable
 	; exceptions (non-zero)
 	mov	#177777, PrevLevel
 	mov	#06.*16., Player + C_OBJ_X
-	mov	#13.*16., Player + C_OBJ_Y
+	mov	#12.*16., Player + C_OBJ_Y
 	mov	#C_SPR_MARIO_R0, Player + C_OBJ_IDATA
 	; unpack objects
 	mov	#Obj00, R0
@@ -109,7 +118,7 @@ LoadLevelE:
 LoadLevelA:
 	mov	#LevelMap, R0
 	mov	#TilesAni, R1
-	mov	#C_FIELD_DX*C_FIELD_DY, R3
+	mov	#C_FIELD_DY*C_FIELD_DX, R3
 10$:	movb	(R0), R2
 	cmpb	R2, #C_TILE_COIN		; coin
 	bne	20$
@@ -122,7 +131,7 @@ LoadLevelT:
 	mov	#TBufStat, R0
 	mov	#LevelMap, R1
 	mov	#TBufTile, R2
-	mov	#C_FIELD_DX*C_FIELD_DY, R3
+	mov	#C_FIELD_DY*C_FIELD_DX, R3
 10$:	clrb	(R0)+
 	movb	(R1)+, (R2)+
 	sob	R3, 10$
@@ -184,12 +193,7 @@ LoadLevelO1:
 LoadLevelV:
 	clr	AniOnce
 	mov	Level, PrevLevel
-	mov	PC, NeedSave
-	mov	#^B1000100010001000, R0
-	mov	#15.*C_SCRWID+C_VADDR, R1
-	mov	#C_SCRWID/2, R2
-	mov	R0, (R1)+
-	sob	R2, .-2
+	mov	PC, NeedSave			; save player after level loading
 	jmp	PrintStatus
 
 
@@ -372,7 +376,7 @@ PlayerFalling:
 	add	R1, Player + C_OBJ_Y
 	call	KeysRightLeft
 	call	JumpFallSprites
-	cmp	Player + C_OBJ_Y, #14.*C_FIELD_DY
+	cmp	Player + C_OBJ_Y, #C_FIELD_DY-1 * 16.
 	blos	99$
 	clr	Player + C_OBJ_Y
 	add	#4, Level
@@ -449,12 +453,8 @@ TryMoveR1 =: .+2
 	cmp	R5, #C_TILE_DOORG		; green door? (opens with green key or 10 coins)
 	bne	100$
 	tst	KeyGreen
-	beq	20$
-	clr	KeyGreen
-	br	90$
-20$:	cmp	Coins, #10.
-	blo	99$
-	sub	#10., Coins
+	beq	99$
+	dec	KeyGreen
 90$:	mov	R4, AniOnce			; animate (open) door
 	jmp	PrintStatus
 99$:	return
@@ -463,7 +463,7 @@ TryMoveR1 =: .+2
 	bne	99$
 	tst	KeyRed
 	beq	99$
-	clr	KeyRed
+	dec	KeyRed
 	br	90$
 
 
@@ -580,7 +580,7 @@ PlayerHitObj:
 ; // Object processing
 ; /////////////////////////////////////////////////////////////////////////////
 
-OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess
+OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess, FishProcess
 
 ObjectsProcess:
 	mov	#Objects, R5
@@ -599,7 +599,7 @@ RetAdr =: .
 
 ObjCanMove:	.byte	0, 0, 0, 0		; right, down, left, up
 
-; check possible movements for object
+; check possible movements for (ground) object
 ; R5 - obj addr
 ObjLookAround:
 	clr	ObjCanMove
@@ -646,12 +646,39 @@ ObjLookAround:
 40$:	return		
 
 
+; look just left/right for empty tile (flying object)
+; R5 - obj addr
+ObjLookLR:
+	clr	ObjCanMove
+	clr	ObjCanMove+2
+	; get addr in map
+	mov	C_OBJ_X(R5), R3
+	mov	C_OBJ_Y(R5), R4
+	bic	#^B1111, R4			; Y (unit) * 16
+	asr	R3
+	asr	R3
+	asr	R3
+	asr	R3				; X unit
+	add	R3, R4				; R4 - offset in level map
+	add	#LevelMap, R4			; R4 - addr in level map
+	; check right
+	movb	1(R4), R3
+	cmpb	TileType(R3), #3
+	beq	10$				; solid, can't move
+	incb	ObjCanMove
+10$:	; check left
+	movb	-1(R4), R3
+	cmpb	TileType(R3), #3
+	beq	20$
+	incb	ObjCanMove+2
+20$:	return
+
+
 ; gumba movt by iteration (it must jump/fall for better look)
 MoveGumDYT:	.byte	+0, +0, +0, +0, +1, +1, +2, +2, +3, +3, +4, +0, +0, +0, +0, +0 ; DY fall
 		.byte	-0, -0, -4, -4, -3, -3, -2, -2, -1, -1, +1, +1, +2, +0, +0, +0 ; DY jump
 ; movement DX DY by dir (2px)
 Move2DXT:	.byte	+2, +0, -2, +0
-Move2DYT:	.byte	+0, +2, +0, -2
 
 ; gumba, he is moving around, can jump and fall
 ; R5 - obj addr
@@ -723,8 +750,31 @@ ShroomProcess:
 	movb	R0, C_OBJ_DIR+0(R5)
 	movb	Move2DXT(R0), R1
 	add	R1, C_OBJ_X(R5)
-	movb	Move2DYT(R0), R1
-	add	R1, C_OBJ_Y(R5)
+	; increase iteration
+	incb	C_OBJ_DIR+1(R5)
+	return
+
+
+; // Fish /////////////////////////////////////////////////////////////////////
+
+; fish, it's flying left-right
+FishProcess:
+	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
+	bitb	#^B0111, C_OBJ_DIR+1(R5)	; check iteration #0 of 8
+	bne	100$				; move in that dir
+	; maybe select new dir
+	call	ObjLookLR
+	tstb	ObjCanMove(R0)
+	bne	100$
+	add	#2, R0
+	mov	#C_SPR_FISH, C_OBJ_IDATA(R5)
+	bic	#^B1111111111111100, R0
+	beq	100$
+	mov	#C_SPR_FISH+256., C_OBJ_IDATA(R5)
+100$:	; moving in dir (R0)
+	movb	R0, C_OBJ_DIR+0(R5)
+	movb	Move2DXT(R0), R1
+	add	R1, C_OBJ_X(R5)
 	; increase iteration
 	incb	C_OBJ_DIR+1(R5)
 	return
@@ -790,29 +840,28 @@ AddToEmpty:
 	return
 	
 
-; print status bar
+; print status bar items
 PrintStatus:
-	; set keys
-	movb	#40, MsgItemGKey+1		; unset green
-	movb	#40, MsgItemRKey+1		; unset red
-	tst	KeyGreen
-	beq	10$
-	movb	#'^, MsgItemGKey+1
-10$:	tst	KeyRed
-	beq	20$
-	movb	#'^, MsgItemRKey+1
-20$:	; set coins (>10 - red colored)
-	movb	#2, MsgCoins
-	mov	Coins, R0
-	cmp	R0, #10.
-	blo	100$
-	movb	#3, MsgCoins
-100$:	mov	#MsgCoins+1, R1
-	call	PrintNum00
-	; print status line
-	call	Print
-	.word	04.*C_SCRWID+04.+C_VADDR
-	.word	MsgStatus
+	mov	#02.*C_SCRWID+02.+C_VADDR, R1	; vaddr to start draw items
+	; green keys
+	mov	#C_TILE_KEYG, R0		; tile #
+	mov	KeyGreen, R2			; amount
+	call	20$
+	; red keys
+	mov	#C_TILE_KEYR, R0
+	mov	KeyRed, R2
+	call	20$
+	; empty square
+	clr	R0
+	clr	R2
+; draw one item tile
+10$:	mov	R0, -(SP)
+	mov	R2, -(SP)
+	call	DrawTileBlack
+	mov	(SP)+, R2
+	mov	(SP)+, R0
+20$:	dec	R2
+	bpl	10$
 	return
 
 
@@ -823,7 +872,7 @@ PrintStatus:
 ; draw from 'framebuffer' (here is no framebuffer but..)
 UpdateScreen:
 	mov	#TBufStat, R5
-	mov	#C_FIELD_DY-1*C_FIELD_DX, R4
+	mov	#C_FIELD_DY*C_FIELD_DX, R4
 10$:	movb	(R5), R0
 	bpl	100$
 30$:	inc	R5
@@ -850,7 +899,7 @@ UpdateScreen:
 	ror	R2
 	ror	R2
 	add	R1, R2
-	add	#16.*C_SCRWID+C_VADDR, R2
+	add	#C_FIELD_Y*C_SCRWID+C_VADDR, R2
 	; R0 - tile addr, R2 - vaddr
 	mov	#C_SCRWID-4, R1
 	mov	#10, R3
@@ -1086,65 +1135,95 @@ DrawLowerRight:
 
 
 ; mask words for coloring
-PriColorsTbl:	.word	^B1111111111111111, ^B1010101010101010, ^B0101010101010101, ^B0000000000000000
-FontData2 	=: 112276 ; ROM font data in BK0010 (just for info)
+;PriColorsTbl:	.word	^B1111111111111111, ^B1010101010101010, ^B0101010101010101, ^B0000000000000000
+;FontData2 	=: 112276 ; ROM font data in BK0010 (just for info)
 
 ; print string with addrs after call
 ; call Print
 ; .word VAddr
 ; .word MsgAddr
-Print:	mov	(SP), R0
-	mov	(R0)+, PrintVaddr
-	mov	(R0)+, R0
-	add	#4, (SP)
+;Print:	mov	(SP), R0
+;	mov	(R0)+, PrintVaddr
+;	mov	(R0)+, R0
+;	add	#4, (SP)
 
 ; print string, font is 8x7
 ; R0 - string, PrintVaddr - vaddr
 ; return R0 - next string addr, advance vaddr to next row
-PrintVaddr =: .+2
-	mov	#C_VADDR, R5
-10$:	movb	(R0)+, R1
-	beq	90$
-	; change font color mask with <0>, <1>, <2>
-	cmp	R1, #3.
-	bhi	20$
-	asl	R1
-	mov	PriColorsTbl(R1), 01$+2
-	br	10$
-20$:	; check underflow
-	sub	#'0, R1			; relative to '0'
-	bge	30$
-	mov	#16., R1		; any chars below '0' converted to #16 (here its a space)
-30$:	; compute font addr
-	mov	R1, R2
-	asl	R1			; *7 bytes (character font size)
-	asl	R1
-	asl	R1
-	sub	R2, R1
-FontDataAddr =: .+2
-	add	#FontData, R1		; R1 = font data
-	; print char cycle
-	mov	#7., 02$+2
-40$:	clr	R4
-	bisb	(R1)+, R4
-	; unpack font byte R4 -> font word R3
-	mov	#8., R2
-	clr	R3
-50$:	ror	R4
-	ror	R3
-	asr	R3
-	sob	R2, 50$
-01$:	bic	#000000, R3		; apply color
-	movb	R3, (R5)+
-	swab	R3
-	movb	R3, (R5)+
-	add	#C_SCRWID-2, R5
-02$:	dec	#000000
-	bne	40$
-	; char cycle ends
-	sub	#C_SCRWID*7.-2, R5	; advance vaddr
-	br	10$
-90$:	add	#10.*C_SCRWID, PrintVaddr
+;PrintVaddr =: .+2
+;	mov	#C_VADDR, R5
+;10$:	movb	(R0)+, R1
+;	beq	90$
+;	; change font color mask with <0>, <1>, <2>
+;	cmp	R1, #3.
+;	bhi	20$
+;	asl	R1
+;	mov	PriColorsTbl(R1), 01$+2
+;	br	10$
+;20$:	; check underflow
+;	sub	#'0, R1			; relative to '0'
+;	bge	30$
+;	mov	#16., R1		; any chars below '0' converted to #16 (here its a space)
+;30$:	; compute font addr
+;	mov	R1, R2
+;	asl	R1			; *7 bytes (character font size)
+;	asl	R1
+;	asl	R1
+;	sub	R2, R1
+;FontDataAddr =: .+2
+;	add	#FontData, R1		; R1 = font data
+;	; print char cycle
+;	mov	#7., 02$+2
+;40$:	clr	R4
+;	bisb	(R1)+, R4
+;	; unpack font byte R4 -> font word R3
+;	mov	#8., R2
+;	clr	R3
+;50$:	ror	R4
+;	ror	R3
+;	asr	R3
+;	sob	R2, 50$
+;01$:	bic	#000000, R3		; apply color
+;	movb	R3, (R5)+
+;	swab	R3
+;	movb	R3, (R5)+
+;	add	#C_SCRWID-2, R5
+;	swab	R3
+;	movb	R3, (R5)+
+;	swab	R3
+;	movb	R3, (R5)+
+;	add	#C_SCRWID-2, R5
+;02$:	dec	#000000
+;	bne	40$
+;	; char cycle ends
+;	sub	#C_SCRWID*14.-2, R5	; advance vaddr
+;	br	10$
+;90$:	add	#10.*C_SCRWID, PrintVaddr
+;	return
+
+
+; draw tile with black background (xor upper to lower bit)
+; R0 - tile #
+; R1 - vaddr (will return advanced addr here)
+DrawTileBlack:
+	swab	R0
+	asr	R0
+	asr	R0			; *64. (tile size)
+	add	#TileData000, R0	; R0 - tile addr
+	mov	#16., R3
+10$:	mov	#4, R2
+20$:	movb	(R0)+, R4
+	mov	R4, R5
+	bic	#^B1111111101010101, R4
+	ror	R4
+	xor	R4, R5	
+	mov	#^B0101010101010101, R4
+	xor	R4, R5
+	movb	R5, (R1)+
+	sob	R2, 20$
+	add	#C_SCRWID-4, R1
+	sob	R3, 10$
+	sub	#16.*C_SCRWID-4, R1	; advance to next vaddr
 	return
 
 
@@ -1194,15 +1273,43 @@ PrintNum00:
 	return
 
 
-; save joystick bits (only if was changes)
+; joystick and keyboard procedure
 Joystick:
+	; check keys change	
+	tst	KeyChange
+	beq	10$
+	bit	#100, @#177716			; any key pressed?
+	beq	10$				; yes
+	clr	JoyCur
+	clr	KeyChange
+10$:	; check joystick change
 	mov	@#177714, R0
-10$:	cmp	R0, #000000
+20$:	cmp	R0, #000000
 	beq	99$
 JoyCur =: .+2
 	mov	R0, #000000
-	mov	R0, 10$+2
+	mov	R0, 20$+2
 99$:	return
+
+
+; keyboard int
+Kbd274:
+KbdInt:	mov	R0, -(SP)
+	mov	R1, -(SP)
+	mov	@#177662, R0
+	mov	#KeyToJoy, R1
+10$:	cmp	R0, (R1)+
+	bne	20$
+	bis	@(R1)+, JoyCur
+KeyChange =: .+2
+	inc	#000000
+	br	90$
+20$:	tst	(R1)+
+	cmp	R1, #KeyToJoyEnd
+	blo	10$
+90$:	mov	(SP)+, R1
+	mov	(SP)+, R0
+	rti
 
 
 ; ZX0 v2.2 standart unpacker
@@ -1292,8 +1399,9 @@ C_SPR_MARIO_R1	=: 04. * 128. + SpriteData000
 C_SPR_MARIO_J0	=: 12. * 128. + SpriteData000
 C_SPR_GUMBA	=: 16. * 128. + SpriteData000
 C_SPR_SHROOM	=: 18. * 128. + SpriteData000
+C_SPR_FISH	=: 20. * 128. + SpriteData000
 
-ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM
+ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM, C_SPR_FISH
 
 ; font
 @include font.mac
@@ -1312,20 +1420,20 @@ LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
 
-MsgStatus:	.ascii	<1>"\"
-MsgCoins:	.ascii	<2>"00"
-		.ascii	<1>" ["
-MsgItemGKey:	.ascii	<2>" "
-MsgItemRKey:	.ascii	<3>" "
-		.ascii	<1>"]"
-		.byte	0
-		.even
-
 ; joystick bits (maybe redefined)
+JoyUp:		.word	C_JOY_UP
 JoyRight:	.word	C_JOY_RIGHT
 JoyDown:	.word	C_JOY_DOWN
 JoyLeft:	.word	C_JOY_LEFT
-JoyUp:		.word	C_JOY_UP
+JoyFire:	.word	C_JOY_FIRE
+
+; keyboard -> joy bits mapping
+KeyToJoy:	.word	C_KEY_UP,    JoyUp
+		.word	C_KEY_RIGHT, JoyRight
+		.word	C_KEY_DOWN,  JoyDown
+		.word	C_KEY_LEFT,  JoyLeft
+		.word	C_KEY_SPACE, JoyFire
+KeyToJoyEnd:
 
 ZeroData:	; vars that need to be zeroed from restart (except some)
 
@@ -1359,9 +1467,9 @@ Objects:	.blkb	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level
 ObjMap:		.blkb	4*4*C_MAX_OBJ*2		; all objects for all levels [type],[coord]
 MakeEmpty:	.blkb	4*4*C_MAX_EMPTY		; to make empty tiles after loading
 TilesAni:	.blkw	C_MAX_ANI+1		; animated tiles addrs (absolute in LevelMap)
-LevelMap:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level map
-TBufStat:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles stat bytes
-TBufTile:	.blkb	C_FIELD_DX*C_FIELD_DY	; current level tiles to draw
+LevelMap:	.blkb	C_FIELD_DY+1*C_FIELD_DX	; current level map (+1 DY for falling checks)
+TBufStat:	.blkb	C_FIELD_DY*C_FIELD_DX	; current level tiles stat bytes
+TBufTile:	.blkb	C_FIELD_DY*C_FIELD_DX	; current level tiles to draw
 
 End:	.word	123456
 	.end	Main
