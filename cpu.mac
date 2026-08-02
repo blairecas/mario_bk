@@ -37,6 +37,11 @@ C_KEY_SPACE	=: 40
 C_GUMBA		=: 01
 C_SHROOM	=: 02
 
+; items
+C_ITEM_KEYG	=: 0				; green key
+C_ITEM_KEYR	=: 1				; red key
+C_ITEM_CNT	=: 2				; count of items
+
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Main code entry point (01000), stop key is going here also
@@ -45,6 +50,9 @@ C_SHROOM	=: 02
 Main:	mov	#1000, SP
 	mov	#KbdInt, @#060
 	mov	#Kbd274, @#274
+	; init timer
+	mov	#4000, @#177706
+	mov	#20, @#177712
 
 ; main menu
 Menu:	call	FadeScreen
@@ -69,7 +77,10 @@ Prep:	; zero zeroable
 	call	LoadLevel
 
 ; play cycle
-Play:	inc	FrameCnt
+Play:	cmp	@#177710, #4000-1200		; wait for timer
+	bhi	Play				;
+	mov	#20, @#177712			; and restart it
+	inc	FrameCnt
 	call	Joystick
 	call	AnimateTiles
 	call	PlayerProcess
@@ -101,7 +112,7 @@ LoadLevel:
 	mov	LevelMapTable(R0), R0
 	mov	#LevelMap, R1
 	call	Unpack
-; modify it - cleanup ('empty')
+; cleanup 'empty'
 LoadLevelE:
 	mov	Level, R1
 	asl	R1
@@ -136,17 +147,13 @@ LoadLevelT:
 	movb	(R1)+, (R2)+
 	sob	R3, 10$
 ; store objects to prev level
-LoadLevelO:
+LoadLevelO0:
 	mov	PrevLevel, R1
-	bmi	LoadLevelO1
-	asl	R1
-	asl	R1
-	asl	R1
-	add	#ObjMap, R1
-	mov	#Objects, R0
-	mov	#C_MAX_OBJ, R2
-10$:	movb	C_OBJ_STATE(R0), (R1)+
-	mov	C_OBJ_Y(R0), R3
+	bmi	LoadLevelO1			; no previous level
+	call	LoadLevO9			; R0 - Objects addr, R1 - ObjMap addr, R2 - max obj (4)
+10$:	movb	C_OBJ_STATE(R0), (R1)+		; store state
+	mov	C_OBJ_Y(R0), R3			; convert X,Y to map index
+	add	#8., R3				; (!) needed because gumba can jump out of square
 	bic	#^B1111111100001111, R3
 	mov	C_OBJ_X(R0), R4
 	asr	R4
@@ -159,35 +166,29 @@ LoadLevelO:
 	sob	R2, 10$	
 ; set new objects
 LoadLevelO1:
-	; clear current objs
-	mov	#Objects, R0
-	mov	#C_MAX_OBJ*C_OBJ_SIZE/2, R1
-	clr	(R0)+
-	sob	R1, .-2
 	; get current objects
-	mov	#Objects, R0
 	mov	Level, R1
-	asl	R1
-	asl	R1
-	asl	R1
-	add	#ObjMap, R1
-	mov	#C_MAX_OBJ, R2
-10$:	movb	(R1)+, R5			; type of object
-	mov	R5, C_OBJ_STATE(R0)
+	call	LoadLevO9			; R0 - Objects addr, R1 - ObjMap addr, R2 - max obj (4)
+10$:	movb	(R1)+, R5			; R5 - obj state (type of object)
 	movb	(R1)+, R3			; coords as offset in map [0..255]
 	mov	R3, R4
-	bic	#^B1111111100001111, R4		; Y in pix
-	mov	R4, C_OBJ_Y(R0)
+	bic	#^B1111111100001111, R4		; R4 - Y
 	bic	#^B1111111111110000, R3		; X in level units
 	asl	R3
 	asl	R3
 	asl	R3
-	asl	R3				; convert to pix
-	mov	R3, C_OBJ_X(R0)
-	clr	C_OBJ_DIR(R0)
+	asl	R3				; R3 - X
+	; X/4, Y, DATA, IDATA, X, DIR, STATE, WORD
+	tst	(R0)+				; X/4
+	mov	R4, (R0)+			; Y
+	clr	(R0)+				; DATA		
 	asl	R5
-	mov	ObjDefSpr(R5), C_OBJ_IDATA(R0)
-	add	#C_OBJ_SIZE, R0
+	mov	ObjDefSpr(R5), (R0)+		; IDATA
+	asr	R5
+	mov	R3, (R0)+			; X
+	clr	(R0)+				; DIR
+	mov	R5, (R0)+			; STATE
+	clr	(R0)+				; WORD
 	sob	R2, 10$
 ; prepare vars, draw status line
 LoadLevelV:
@@ -197,24 +198,18 @@ LoadLevelV:
 	jmp	PrintStatus
 
 
-; draw objects and player
-DrawAll:
-	mov	#C_TILE_EXT_MIN, TileExtCur
-	; Objects
+; helper setting registers for store/load objects
+; returns: R0 - objects addr
+;	   R1 - addr in ObjMap
+;          R2 - max obj num (4)
+LoadLevO9:
 	mov	#Objects, R0
-10$:	tst	C_OBJ_STATE(R0)
-	beq	20$
-	mov	R0, -(SP)
-	call	BufferSprite
-	mov	(SP)+, R0
-20$:	add	#C_OBJ_SIZE, R0
-	cmp	R0, #C_MAX_OBJ*C_OBJ_SIZE + Objects
-	blo	10$
-	; Player
-	mov	#Player, R0
-	call	BufferSprite
-	; drawing
-	jmp	UpdateScreen
+	asl	R1
+	asl	R1
+	asl	R1
+	add	#ObjMap, R1
+	mov	#C_MAX_OBJ, R2
+	return
 
 
 ; restore player
@@ -452,18 +447,18 @@ TryMoveR1 =: .+2
 	; green door
 	cmp	R5, #C_TILE_DOORG		; green door? (opens with green key or 10 coins)
 	bne	100$
-	tst	KeyGreen
+	tstb	Items + C_ITEM_KEYG
 	beq	99$
-	dec	KeyGreen
+	decb	Items + C_ITEM_KEYG
 90$:	mov	R4, AniOnce			; animate (open) door
 	jmp	PrintStatus
 99$:	return
 100$:	; red door
 	cmpb	R5, #C_TILE_DOORR
 	bne	99$
-	tst	KeyRed
+	tstb	Items + C_ITEM_KEYR
 	beq	99$
-	dec	KeyRed
+	decb	Items + C_ITEM_KEYR
 	br	90$
 
 
@@ -528,12 +523,12 @@ HitAnything:
 
 ; got green key
 HitGreenKey:
-	inc	KeyGreen
+	incb	Items + C_ITEM_KEYG
 	br	HitAnything
 
 ; got red key
 HitRedKey:
-	inc	KeyRed
+	incb	Items + C_ITEM_KEYR
 	br	HitAnything
 
 
@@ -613,33 +608,32 @@ ObjLookAround:
 	asr	R3
 	asr	R3				; X unit
 	add	R3, R4				; R4 - offset in level map
-	add	#LevelMap, R4			; R4 - addr in level map
 	; check right
-	movb	1(R4), R3
-	cmpb	TileType(R3), #3
+	movb	LevelMap+1(R4), R3		; test right tile
+	cmpb	TileType(R3), #3		; solid type?
 	beq	10$				; solid, can't move
-	movb	C_FIELD_DX+1(R4), R3
-	tstb	TileType(R3)
-	beq	10$				; empty at floor, can't move
+	movb	LevelMap+C_FIELD_DX+1(R4), R3	; test right floor tile
+	tstb	TileType(R3)			; can we walk on it?
+	beq	10$				; nope, can't move
 	incb	ObjCanMove+0			; can move to the right
 10$:	; check down
-	movb	C_FIELD_DX(R4), R3
+	movb	LevelMap+C_FIELD_DX(R4), R3
 	cmpb	TileType(R3), #2		; is it climb type below?
 	bne	20$
-	movb	C_FIELD_DX+C_FIELD_DX(R4), R3	; under below must not be empty
+	movb	LevelMap+C_FIELD_DX+C_FIELD_DX(R4), R3	; under below must not be empty
 	tstb	TileType(R3)
 	beq	20$
 	incb	ObjCanMove+1			; can move down
 20$:	; check left
-	movb	-1(R4), R3
+	movb	LevelMap-1(R4), R3
 	cmpb	TileType(R3), #3
 	beq	30$
-	movb	C_FIELD_DX-1(R4), R3
+	movb	LevelMap+C_FIELD_DX-1(R4), R3
 	tstb	TileType(R3)
 	beq	30$
 	incb	ObjCanMove+2
 30$:	; check up
-	movb	(R4), R3
+	movb	LevelMap(R4), R3
 	cmpb	TileType(R3), #2
 	bne	40$
 	incb	ObjCanMove+3
@@ -660,14 +654,13 @@ ObjLookLR:
 	asr	R3
 	asr	R3				; X unit
 	add	R3, R4				; R4 - offset in level map
-	add	#LevelMap, R4			; R4 - addr in level map
 	; check right
-	movb	1(R4), R3
+	movb	LevelMap+1(R4), R3
 	cmpb	TileType(R3), #3
 	beq	10$				; solid, can't move
 	incb	ObjCanMove
 10$:	; check left
-	movb	-1(R4), R3
+	movb	LevelMap-1(R4), R3
 	cmpb	TileType(R3), #3
 	beq	20$
 	incb	ObjCanMove+2
@@ -700,7 +693,7 @@ GumbaProcess:
 	bic	R1, R0
 	tstb	ObjCanMove(R0)
 	bne	100$
-	; turn counter-clockwise then
+	; turn counter-clockwise then		; (!) warning, can be infinite loop here
 10$:	dec	R0
 	bic	R1, R0
 	tstb	ObjCanMove(R0)
@@ -842,51 +835,64 @@ AddToEmpty:
 
 ; print status bar items
 PrintStatus:
-	mov	#02.*C_SCRWID+02.+C_VADDR, R1	; vaddr to start draw items
-	; green keys
-	mov	#C_TILE_KEYG, R0		; tile #
-	mov	KeyGreen, R2			; amount
-	call	20$
-	; red keys
-	mov	#C_TILE_KEYR, R0
-	mov	KeyRed, R2
-	call	20$
-	; empty square
-	clr	R0
-	clr	R2
-; draw one item tile
-10$:	mov	R0, -(SP)
+	mov	#08.*C_SCRWID+02.+C_VADDR, R5	; vaddr to start draw items
+	mov	#C_ITEM_CNT, R3
+	mov	#Items, R0
+10$:	movb	ItemTiles-Items(R0), R4		; item tile
+	movb	(R0)+, R2			; item amount
+	beq	30$				; none to draw
+	mov	R3, -(SP)
+	mov	R0, -(SP)
+20$:	; draw one item cycle
+	mov	R4, -(SP)
 	mov	R2, -(SP)
 	call	DrawTileBlack
 	mov	(SP)+, R2
+	mov	(SP)+, R4
+	sob	R2, 20$
+	; ---
 	mov	(SP)+, R0
-20$:	dec	R2
-	bpl	10$
-	return
+	mov	(SP)+, R3
+30$:	sob	R3, 10$
+	; draw an empty tile after all
+	clr	R4
+	jmp	DrawTileBlack
 
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Drawing
 ; /////////////////////////////////////////////////////////////////////////////
 
+; draw objects and player
+DrawAll:
+	; reset ext tile number
+	mov	#C_TILE_EXT_MIN, TileExtCur
+	; buffer objects + player
+	mov	#Objects, R0
+10$:	tst	C_OBJ_STATE(R0)
+	beq	20$
+	call	BufferSprite
+20$:	add	#C_OBJ_SIZE, R0
+	cmp	R0, #Player
+	blo	10$
+	call	BufferSprite
+
+
 ; draw from 'framebuffer' (here is no framebuffer but..)
 UpdateScreen:
 	mov	#TBufStat, R5
-	mov	#C_FIELD_DY*C_FIELD_DX, R4
-10$:	movb	(R5), R0
+	mov	#C_FIELD_DY*C_FIELD_DX, R3
+10$:	tstb	(R5)
 	bpl	100$
 30$:	inc	R5
-	sob	R4, 10$
+	sob	R3, 10$
 	return
 100$:	; get tile addr
-	movb	TBufTile-TBufStat(R5), R0	; R0 - tile # (0..127 max)
-	cmp	R0, #C_TILE_EXT_MIN		; is it custom tile?
+	movb	TBufTile-TBufStat(R5), R4	; R4 - tile # (0..127 max)
+	cmp	R4, #C_TILE_EXT_MIN		; is it custom tile?
 	bhis	110$				; yes
-	movb	LevelMap-TBufStat(R5), R0	; else using LevelMap for tile
-110$:	swab	R0
-	asr	R0
-	asr	R0				; *64 (tile size)
-	add	#TileData000, R0		; R0 - tile addr
+	movb	LevelMap-TBufStat(R5), R4	; else using LevelMap for tile
+110$:	call	R4toTileAddr			; R4 <- tile addr
 	; get screen addr
 	mov	R5, R2
 	sub	#TBufStat, R2			; # in buffer
@@ -900,16 +906,16 @@ UpdateScreen:
 	ror	R2
 	add	R1, R2
 	add	#C_FIELD_Y*C_SCRWID+C_VADDR, R2
-	; R0 - tile addr, R2 - vaddr
+	; R4 - tile addr, R2 - vaddr
+	mov	#10, R0
 	mov	#C_SCRWID-4, R1
-	mov	#10, R3
-120$:	mov	(R0)+, (R2)+
-	mov	(R0)+, (R2)+
+120$:	mov	(R4)+, (R2)+
+	mov	(R4)+, (R2)+
 	add	R1, R2
-	mov	(R0)+, (R2)+
-	mov	(R0)+, (R2)+
+	mov	(R4)+, (R2)+
+	mov	(R4)+, (R2)+
 	add	R1, R2
-	sob	R3, 120$
+	sob	R0, 120$
 	; restore bgr, decrease stat and continue to cycle
 	movb	LevelMap-TBufStat(R5), TBufTile-TBufStat(R5)
 	decb	(R5)
@@ -919,7 +925,7 @@ UpdateScreen:
 ; prepare sprite data (and buffer it then)
 ; adjust pix data from X coord
 ; make some other preparations
-; R0 - sprite data addr
+; R0 - sprite data addr (!) not changing it
 BufferSprite:
 	; prepare sprite
 	mov	C_OBJ_IDATA(R0), C_OBJ_DATA(R0)
@@ -932,15 +938,14 @@ BufferSprite:
 	; buffer it
 	mov	R5, R4
 	bic	#^B1111111111111100, R4
-	mov	R4, -(SP)			; 2(SP) - save lower bits (0..3) of X
+	mov	R4, -(SP)			; 2(SP) - save lower bits (0..3) of X/4
 	asr	R5
-	asr	R5				; X byte in tile map
+	asr	R5				; X/16 - horizontal index in tile map
 	mov	C_OBJ_Y(R0), R4
-	mov	R4, R3
-	bic	#^B1111111111110000, R3
-	mov	R3, -(SP)			; (SP) - save lower bits (0..15) of Y
+	mov	R4, -(SP)
+	bic	#^B1111111111110000, (SP)	; (SP) - save lower bits (0..15) of Y
 	bic	#^B1111, R4			; (Y/16)*16
-	add	R4, R5				; R5 - index of upper left
+	add	R4, R5				; R5 - index in tile map of upper left
 	; upper left
 	call	CreateExtTile			; (maybe) copy background to ext tile
 	call	DrawUpperLeft
@@ -978,11 +983,8 @@ CreateExtTile:
 	movb	TBufTile(R5), R4
 	cmpb	R4, #C_TILE_EXT_MIN
 	bhi	99$				; already have that additional tile
+	call	R4toTileAddr			; R4 - copy from
 	inc	TileExtCur
-	swab	R4
-	asr	R4
-	asr	R4
-	add	#TileData000, R4		; R4 - copy from
 	mov	TileExtCur, R3
 	swab	R3
 	asr	R3
@@ -998,7 +1000,7 @@ CreateExtTile:
 
 
 ; helper R4 from index to tile data
-R4toTileData:
+R4toTileAddr:
 	swab	R4
 	asr	R4
 	asr	R4
@@ -1011,9 +1013,9 @@ R4toTileData:
 ; R4 - tile # where to draw
 DrawUpperLeft:
 	mov	R0, -(SP)
-	call	R4toTileData
+	call	R4toTileAddr
 	; compute dx-s
-	mov	(R0)+, R1			; X (byte)
+	mov	(R0)+, R1			; X/4 (byte)
 	bic	#^B1111111111111100, R1		; 0..3
 DrawDX1 =: .+2
 	mov	R1, #000000
@@ -1031,7 +1033,7 @@ DrawDY1 =: .+2
 DrawDY2 =: .+2
 	mov	R2, #000000
 	; draw from addr
-	mov	(R0)+, R0
+	mov	(R0)+, R0			; spr data
 	; draw to addr
 	add	DrawDX1, R4
 	mov	DrawDY1, R1
@@ -1045,7 +1047,7 @@ DrawDY2 =: .+2
 	mov	DrawDX1, DULofsFrom
 	; draw proc, R1 - DX, R3 - DY
 DULdraw =: .
-	asl	DULofsFrom
+	asl	DULofsFrom			; because of mask (doubles data size)
 10$:	mov	R1, R2
 20$:	bicb	(R0)+, (R4)
 	bisb	(R0)+, (R4)+
@@ -1064,7 +1066,7 @@ DULofsFrom =: .+2
 ; R4 - tile # where to draw
 DrawUpperRight:
 	mov	R0, -(SP)
-	call	R4toTileData
+	call	R4toTileAddr
 	; draw from addr
 	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDX2, R1
@@ -1089,7 +1091,7 @@ DrawUpperRight:
 ; R4 - tile # where to draw
 DrawLowerLeft:
 	mov	R0, -(SP)
-	call	R4toTileData
+	call	R4toTileAddr
 	; draw from addr
 	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDY2, R1
@@ -1113,7 +1115,7 @@ DrawLowerLeft:
 ; R4 - tile # where to draw
 DrawLowerRight:
 	mov	R0, -(SP)
-	call	R4toTileData
+	call	R4toTileAddr
 	; draw from addr
 	mov	C_OBJ_DATA(R0), R0
 	mov	DrawDY2, R1
@@ -1202,28 +1204,26 @@ DrawLowerRight:
 ;	return
 
 
-; draw tile with black background (xor upper to lower bit)
-; R0 - tile #
-; R1 - vaddr (will return advanced addr here)
+; draw tile with changes blue -> black
+; R4 - tile #
+; R5 - vaddr (will return advanced addr here)
 DrawTileBlack:
-	swab	R0
-	asr	R0
-	asr	R0			; *64. (tile size)
-	add	#TileData000, R0	; R0 - tile addr
-	mov	#16., R3
-10$:	mov	#4, R2
-20$:	movb	(R0)+, R4
-	mov	R4, R5
-	bic	#^B1111111101010101, R4
-	ror	R4
-	xor	R4, R5	
-	mov	#^B0101010101010101, R4
-	xor	R4, R5
-	movb	R5, (R1)+
-	sob	R2, 20$
-	add	#C_SCRWID-4, R1
-	sob	R3, 10$
-	sub	#16.*C_SCRWID-4, R1	; advance to next vaddr
+	call	R4toTileAddr
+	mov	#16., R1
+20$:	movb	(R4)+, R2
+	mov	R2, R0
+	bic	#^B1111111101010101, R2
+	mov	R2, R3
+	ror	R2
+	bis	R2, R3
+	com	R3
+	bic	R3, R0
+	movb	R0, (R5)+
+	add	#40000, R1		; 4-x cycle
+	bcc	20$			; (reddie suggested that interesting method)
+	add	#C_SCRWID-4, R5
+	sob	R1, 20$			; 16-x cycle
+	sub	#16.*C_SCRWID-4, R5	; advance to next vaddr
 	return
 
 
@@ -1246,7 +1246,7 @@ Random:	clc
 FadeScreen:
 	; using Galois LFSR 13-bit
 	mov	#12345, R0
-	mov	#^B0001101100000000, R1		; 13, 12, 10, 9 bits (from 1)
+	mov	#^B0001101100000000, R1
 	mov	#17777, R2
 10$:	clc
 	ror	R0
@@ -1261,16 +1261,16 @@ FadeScreen:
 
 
 ; prints 00..19 R0 to ascii (R1)
-PrintNum00:
-	movb	#'0, (R1)
-	cmp	R0, #10.
-	blo	10$
-	sub	#10., R0
-	incb	(R1)
-10$:	inc	R1
-	add	#'0, R0
-	movb	R0, (R1)
-	return
+;PrintNum00:
+;	movb	#'0, (R1)
+;	cmp	R0, #10.
+;	blo	10$
+;	sub	#10., R0
+;	incb	(R1)
+;10$:	inc	R1
+;	add	#'0, R0
+;	movb	R0, (R1)
+;	return
 
 
 ; joystick and keyboard procedure
@@ -1365,6 +1365,80 @@ Unpack:	clr	R2
 	br	60$
 
 
+; /////////////////////////////////////////////////////////////////////////////
+; // Debug (comment it out for release)
+; /////////////////////////////////////////////////////////////////////////////
+
+; start timer
+;TimerStart:
+;	mov	#10000, @#177706
+;	mov	#20, @#177712
+;	return
+
+; print timed data
+;TimerPrint:
+;	mov	#10000, R0
+;	sub	@#177710, R0
+;10$:	add	R0, #000000
+;	add	#10000, #000000
+;	bcc	99$
+;	mov	10$+2, R0
+;	clr	10$+2
+;	asr	R0
+;	asr	R0
+;	asr	R0
+;	asr	R0
+;	mov	#C_VADDR, R5
+;	br	PrintOctal
+;99$:	return
+
+; 4x5 numbers (aligned by 8 bytes)
+;SprNumbers45:
+;	.byte	^B00111111, ^B00110011, ^B00110011, ^B00110011, ^B00111111, 0, 0, 0
+;	.byte	^B00001100, ^B00001100, ^B00001100, ^B00001100, ^B00001100, 0, 0, 0
+;	.byte	^B00111111, ^B00110000, ^B00111111, ^B00000011, ^B00111111, 0, 0, 0
+;	.byte	^B00111111, ^B00110000, ^B00111100, ^B00110000, ^B00111111, 0, 0, 0
+;	.byte	^B00110011, ^B00110011, ^B00111111, ^B00110000, ^B00110000, 0, 0, 0
+;	.byte	^B00111111, ^B00000011, ^B00111111, ^B00110000, ^B00111111, 0, 0, 0
+;	.byte	^B00111111, ^B00000011, ^B00111111, ^B00110011, ^B00111111, 0, 0, 0
+;	.byte	^B00111111, ^B00110000, ^B00110000, ^B00110000, ^B00110000, 0, 0, 0
+;	.byte	^B00111111, ^B00110011, ^B00111111, ^B00110011, ^B00111111, 0, 0, 0
+;	.byte	^B00111111, ^B00110011, ^B00111111, ^B00110000, ^B00111111, 0, 0, 0 
+
+; print octal word (4x5 font), R0 - word, R5 - vaddr
+;PrintOctal:
+;	mov	#C_SCRWID, R2
+;	mov	#6., R3
+;	; 1st bit
+;	clr	R1
+;	br	22$
+;20$:	; get number
+;	clr	R1
+;	asl	R0
+;	rol	R1
+;	asl	R0
+;	rol	R1
+;22$:	asl	R0
+;	rol	R1	
+;	; get spr addr
+;	asl	R1
+;	asl	R1
+;	asl	R1
+;	add	#SprNumbers45, R1
+;	; put bits
+;	movb	(R1)+, (R5)
+;	add	R2, R5
+;	movb	(R1)+, (R5)
+;	add	R2, R5
+;	movb	(R1)+, (R5)
+;	add	R2, R5
+;	movb	(R1)+, (R5)
+;	add	R2, R5
+;	movb	(R1)+, (R5)
+;	sub	#C_SCRWID*4-1, R5
+;	sob	R3, 20$
+;	return	 
+
 
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Gfx / levels
@@ -1383,6 +1457,7 @@ TileType:	.byte	00, 00, 00, 00, 00, 00, 00, 00, 00, 00
 C_TILE_EXT_MIN =: . - TileData000  / 64.
 
 ; extra 16 tiles data for drawing (max) 4 sprites
+; (!) caution, game can use more than that number
 TileDataExt:	.blkb	64.*16.
 
 C_TILE_DOORG	=: 10.
@@ -1404,7 +1479,7 @@ C_SPR_FISH	=: 20. * 128. + SpriteData000
 ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM, C_SPR_FISH
 
 ; font
-@include font.mac
+; @include font.mac
 
 ; packed levels and objects
 @include levels.mac
@@ -1435,13 +1510,14 @@ KeyToJoy:	.word	C_KEY_UP,    JoyUp
 		.word	C_KEY_SPACE, JoyFire
 KeyToJoyEnd:
 
+ItemTiles:	.byte	C_TILE_KEYG, C_TILE_KEYR
+
 ZeroData:	; vars that need to be zeroed from restart (except some)
 
 PrevLevel:	.word	177777			; previous level #
 Level:		.word	0			; level #
 Coins:		.word	0
-KeyRed:		.word	0			; have red key
-KeyGreen:	.word	0			; have green key
+Items:		.byte	0, 0 			; amount of items
 PlayerMoved:	.word	0			; is player moved when walking?
 PlayerMovNum:	.word	0			; walking animation num
 NeedSave:	.word	0			; need save player data (after draw all)
@@ -1459,11 +1535,11 @@ C_OBJ_X		=: 10				; X (in pixels)
 C_OBJ_DIR	=: 12				; 0 - facing right
 C_OBJ_STATE	=: 14				; state of player, walking, jumping etc. / type of object
 C_OBJ_WORD	=: 16				; additional word for something (depends on object)
-C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2
+C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2	; (!) if change - also change LoadLevel procedure
 
-Player:		.blkb	C_OBJ_SIZE		; player object
-PlayerSave:	.blkb	C_OBJ_SIZE		; for saving player entering next level
 Objects:	.blkb	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
+Player:		.blkb	C_OBJ_SIZE		; player object (!) must be placed right after npc objects
+PlayerSave:	.blkb	C_OBJ_SIZE		; for saving player entering next level
 ObjMap:		.blkb	4*4*C_MAX_OBJ*2		; all objects for all levels [type],[coord]
 MakeEmpty:	.blkb	4*4*C_MAX_EMPTY		; to make empty tiles after loading
 TilesAni:	.blkw	C_MAX_ANI+1		; animated tiles addrs (absolute in LevelMap)
