@@ -15,7 +15,8 @@ C_MAX_OBJ	=: 4.				; max num of moving objects for level
 C_MAX_ANI	=: 8.				; max num of animated tiles
 C_MAX_EMPTY	=: 8.				; (!) do not change, max num of entries for 'empty'
 
-C_STA_WALKING	=: 0				; player states
+; player states
+C_STA_WALKING	=: 0
 C_STA_FALLING	=: 1
 C_STA_JUMPING	=: 2
 
@@ -36,11 +37,25 @@ C_KEY_SPACE	=: 40
 ; object types
 C_GUMBA		=: 01
 C_SHROOM	=: 02
+C_FISH		=: 03
+C_SPIDER	=: 04
+C_GHOST		=: 05
+C_BULLET	=: 06
 
 ; items
 C_ITEM_KEYG	=: 0				; green key
 C_ITEM_KEYR	=: 1				; red key
-C_ITEM_CNT	=: 2				; count of items
+C_ITEM_BULLET	=: 2
+C_ITEM_CNT	=: 3				; count of items
+
+; tiles
+C_TILE_DOORG	=: 10.
+C_TILE_DOORR	=: 12.
+C_TILE_KEYG	=: 30.
+C_TILE_KEYR	=: 31.
+C_TILE_BULLET	=: 32.
+C_TILE_COIN	=: 36.
+
 
 
 ; /////////////////////////////////////////////////////////////////////////////
@@ -54,12 +69,10 @@ Main:	mov	#1000, SP
 	mov	#4000, @#177706
 	mov	#20, @#177712
 
-; main menu
-Menu:	call	FadeScreen
-
 
 ; prepare playing from start, init vars, load first level etc
-Prep:	; zero zeroable
+Prep:	call	FadeScreen
+	; zero zeroable
 	mov	#ZeroData, R0
 	mov	#End-ZeroData/2, R1
 	clr	(R0)+
@@ -76,6 +89,7 @@ Prep:	; zero zeroable
 	; prepare level
 	call	LoadLevel
 
+
 ; play cycle
 Play:	cmp	@#177710, #4000-1200		; wait for timer
 	bhi	Play				;
@@ -87,6 +101,7 @@ Play:	cmp	@#177710, #4000-1200		; wait for timer
 	call	PlayerHitTile
 	call	ObjectsProcess
 	call	PlayerHitObj
+	call	BulletSpawn
 	call	DrawAll
 	; maybe save player data
 	tst	NeedSave
@@ -146,12 +161,17 @@ LoadLevelT:
 10$:	clrb	(R0)+
 	movb	(R1)+, (R2)+
 	sob	R3, 10$
-; store objects to prev level
+; store objects to prev level (except ghosts and above)
 LoadLevelO0:
 	mov	PrevLevel, R1
 	bmi	LoadLevelO1			; no previous level
 	call	LoadLevO9			; R0 - Objects addr, R1 - ObjMap addr, R2 - max obj (4)
-10$:	movb	C_OBJ_STATE(R0), (R1)+		; store state
+10$:	movb	C_OBJ_STATE(R0), R5
+	cmp	R5, #C_GHOST			; skip ghosts and above
+	blo	20$				;
+	clr	(R1)+				; clear both state and coords
+	br	30$
+20$:	movb	R5, (R1)+			; store state
 	mov	C_OBJ_Y(R0), R3			; convert X,Y to map index
 	add	#8., R3				; (!) needed because gumba can jump out of square
 	bic	#^B1111111100001111, R3
@@ -162,7 +182,7 @@ LoadLevelO0:
 	asr	R4
 	bis	R4, R3
 	movb	R3, (R1)+
-	add	#C_OBJ_SIZE, R0
+30$:	add	#C_OBJ_SIZE, R0
 	sob	R2, 10$	
 ; set new objects
 LoadLevelO1:
@@ -493,9 +513,6 @@ CheckSolidPoint:
 	return
 
 
-; tile take procedures
-HitTileTable:	.word	HitGreenKey, HitRedKey, HitCoin, HitCoin, HitCoin, HitCoin
-
 ; check player hit tiles (coins, keys etc.)
 PlayerHitTile:
 	mov	Player + C_OBJ_X, R4
@@ -505,47 +522,28 @@ PlayerHitTile:
 	call	GetTileAtR4R5
 	; are we on hittable tile
 	cmp	R5, #C_TILE_KEYG
-	blo	10$
+	blo	99$
 	cmp	R5, #C_TILE_COIN+3
-	bhi	10$
-	sub	#C_TILE_KEYG, R5
-	asl	R5
-	jmp	@HitTileTable(R5)
-10$:	;
-	return
-
-; got a coin
-HitCoin:	
-	inc	Coins
-HitAnything:
+	bhi	99$
+	cmp	R5, #C_TILE_COIN
+	blos	10$
+	mov	#C_TILE_COIN, R5		; use only first coin
+10$:	sub	#C_TILE_KEYG, R5
+	incb	Items(R5)
 	call	AddToEmpty
 	jmp	PrintStatus
-
-; got green key
-HitGreenKey:
-	incb	Items + C_ITEM_KEYG
-	br	HitAnything
-
-; got red key
-HitRedKey:
-	incb	Items + C_ITEM_KEYR
-	br	HitAnything
+99$:	return
 
 
-; check player hit objects
-; they are 14 x 16, but we will check smaller size player
-PlayerHitObj:
-	mov	Player + C_OBJ_X, R2
-	mov	Player + C_OBJ_Y, R3
-	add	#3, R2				; R2 - left
-	add	#3, R3				; R3 - top
-	mov	R2, R4
-	mov	R3, R5
-	add	#08., R4			; R4 - right
-	add	#10., R5			; R5 - bottom
-	mov	#Objects, R0
-10$:	tst	C_OBJ_STATE(R0)
+; check intersect with objects
+; R0 - object addr
+; R2 - left, R3 - top, R4 - right, R5 - bottom
+; return: C=0 - have intersection
+CheckInter:
+	mov	C_OBJ_STATE(R0), R1
 	beq	90$
+	cmp	R1, #C_GHOST			; do not intersect with ghost
+	bhis	90$				; and above 
 	; X
 	mov	C_OBJ_X(R0), R1
 	cmp	R1, R4
@@ -560,6 +558,25 @@ PlayerHitObj:
 	add	#16., R1
 	cmp	R1, R3
 	blos	90$
+	tst	(PC)+
+90$:	sec
+	return
+
+
+; check player hit objects
+; they are 14 x 16, but we will check smaller size player
+PlayerHitObj:
+	mov	Player + C_OBJ_X, R2
+	mov	Player + C_OBJ_Y, R3
+	add	#3, R2				; R2 - left
+	add	#3, R3				; R3 - top
+	mov	R2, R4
+	mov	R3, R5
+	add	#08., R4			; R4 - right
+	add	#10., R5			; R5 - bottom
+	mov	#Objects, R0
+10$:	call	CheckInter
+	bcs	90$
 	; have intersection
 	call	FadeScreen
 	clr	JoyCur				; 'release' joy input
@@ -575,7 +592,7 @@ PlayerHitObj:
 ; // Object processing
 ; /////////////////////////////////////////////////////////////////////////////
 
-OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess, FishProcess
+OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess, FishProcess, SpiderProcess, GhostProcess, BulletProcess
 
 ObjectsProcess:
 	mov	#Objects, R5
@@ -594,20 +611,26 @@ RetAdr =: .
 
 ObjCanMove:	.byte	0, 0, 0, 0		; right, down, left, up
 
-; check possible movements for (ground) object
+; object coords to map index
 ; R5 - obj addr
-ObjLookAround:
-	clr	ObjCanMove
-	clr	ObjCanMove+2
+; return: R4 - map index
+ObjMapIndex:
 	mov	C_OBJ_X(R5), R3
 	mov	C_OBJ_Y(R5), R4
-	; get addr in map
 	bic	#^B1111, R4			; Y (unit) * 16
 	asr	R3
 	asr	R3
 	asr	R3
 	asr	R3				; X unit
 	add	R3, R4				; R4 - offset in level map
+	return
+
+; check possible movements for (ground) object
+; R5 - obj addr
+ObjLookAround:
+	clr	ObjCanMove
+	clr	ObjCanMove+2
+	call	ObjMapIndex
 	; check right
 	movb	LevelMap+1(R4), R3		; test right tile
 	cmpb	TileType(R3), #3		; solid type?
@@ -639,31 +662,40 @@ ObjLookAround:
 	incb	ObjCanMove+3
 40$:	return		
 
-
-; look just left/right for empty tile (flying object)
+; check left/right for passable tile
 ; R5 - obj addr
-ObjLookLR:
+ObjLookLR:	
 	clr	ObjCanMove
 	clr	ObjCanMove+2
-	; get addr in map
-	mov	C_OBJ_X(R5), R3
-	mov	C_OBJ_Y(R5), R4
-	bic	#^B1111, R4			; Y (unit) * 16
-	asr	R3
-	asr	R3
-	asr	R3
-	asr	R3				; X unit
-	add	R3, R4				; R4 - offset in level map
+	call	ObjMapIndex
 	; check right
 	movb	LevelMap+1(R4), R3
-	cmpb	TileType(R3), #3
-	beq	10$				; solid, can't move
-	incb	ObjCanMove
+	cmpb	TileType(R3), #3		; is it solid?
+	beq	10$
+	incb	ObjCanMove+0
 10$:	; check left
 	movb	LevelMap-1(R4), R3
 	cmpb	TileType(R3), #3
 	beq	20$
 	incb	ObjCanMove+2
+20$:	return
+
+; check up/down for passable tile
+; R5 - obj addr
+ObjLookUD:
+	clr	ObjCanMove
+	clr	ObjCanMove+2
+	call	ObjMapIndex
+	; check down
+	movb	LevelMap+C_FIELD_DX(R4), R3
+	cmpb	TileType(R3), #3
+	beq	10$
+	incb	ObjCanMove+1
+10$:	; check up
+	movb	LevelMap-C_FIELD_DX(R4), R3
+	cmpb	TileType(R3), #3
+	beq	20$
+	incb	ObjCanMove+3
 20$:	return
 
 
@@ -773,6 +805,147 @@ FishProcess:
 	return
 
 
+; // Spider ///////////////////////////////////////////////////////////////////
+
+; spider is moving up-down
+; (!) spider have different dirs - 0 -> down, 2 -> up (upper byte - iteration #)
+SpiderProcess:
+	movb	C_OBJ_DIR+0(R5), R0		; R0 - dir
+	bitb	#^B0111, C_OBJ_DIR+1(R5)	; check iteration #0 of 8
+	bne	100$				; move in that dir
+	; maybe select new dir
+	call	ObjLookUD
+	tstb	ObjCanMove+1(R0)		; can move in that dir? (+1 for spider dirs)
+	bne	100$				; -- yes
+	sub	#2, R0				; .. or else
+	neg	R0				; switch dirs 0<->2
+100$:	; moving in dir (R0)
+	movb	R0, C_OBJ_DIR+0(R5)
+	movb	Move2DXT(R0), R1
+	add	R1, C_OBJ_Y(R5)
+	; increase iteration
+	incb	C_OBJ_DIR+1(R5)
+	; animate sprites
+	mov	#C_SPR_SPIDER, C_OBJ_IDATA(R5)
+	bitb	#^B10, C_OBJ_DIR+1(R5)
+	bne	199$
+	mov	#C_SPR_SPIDER+128., C_OBJ_IDATA(R5)
+199$:	return
+
+
+; // Ghost obj for killed things //////////////////////////////////////////////
+
+; jump/fall table for ghost
+GhostJFT:	.byte	0, -4, -4, -3, -3, -2, -2, -1, +1, +2, +2, +3, +3, +4, +4, +4, +4, +4, +4, +4, 0
+		.even
+
+; ghost - jump and fall through anything
+; dir - is iteration here
+GhostProcess:
+	inc	C_OBJ_DIR(R5)			; pre increase iteration #
+	mov	C_OBJ_DIR(R5), R0		; R0 - iteration #
+	movb	GhostJFT(R0), R1		; R1 - DY
+	beq	90$				; if zero - end of ghost
+	add	R1, C_OBJ_Y(R5)
+	bge	10$
+	clr	C_OBJ_Y(R5)
+	return	
+10$:	cmp	C_OBJ_Y(R5), #C_FIELD_DY-1*16.
+	ble	99$
+	mov	#C_FIELD_DY-1*16., C_OBJ_Y(R5)
+	return
+90$:	clr	C_OBJ_STATE(R5)			; remove it
+99$:	return
+
+
+; // Bullet ///////////////////////////////////////////////////////////////////
+
+; trying to spawn a bullet
+BulletSpawn:
+	; check for fire bit
+	bit	JoyFire, JoyCur
+	beq	99$
+	; check for bullet item count
+;	tstb	Items + C_ITEM_BULLET
+;	beq	99$
+	; search for an empty object
+	mov	#Objects, R0
+	mov	#C_MAX_OBJ, R2
+10$:	mov	C_OBJ_STATE(R0), R1
+	beq	50$
+	cmp	R1, #C_BULLET			; do we already have a bullet?
+	beq	99$				; yes - then abort spawning
+	add	#C_OBJ_SIZE, R0
+	sob	R2, 10$
+99$:	return
+50$:	; create bullet
+	mov	#10., 01$+2			; default X addition
+	mov	Player + C_OBJ_DIR, R3		; R3 - DIR
+	beq	60$				; do we need to invert addition?
+	neg	01$+2
+60$:	clr	(R0)+				; X/4
+	mov	Player + C_OBJ_Y, (R0)+		; Y
+	clr	(R0)+				; DATA
+	mov	#C_SPR_BULLET, (R0)+		; IDATA
+	mov	Player + C_OBJ_X, (R0)		; X
+01$:	add	#000000, (R0)			; ... X addition
+	ble	99$				; ... not spawning then (out of screen left)
+	cmp	(R0), #C_FIELD_DX-1*16.		;
+	bge	99$				; ... not spawning then (out of screen right)
+	bic	#^B10, (R0)+			; ... X to 'even'
+	mov	R3, (R0)+			; DIR
+	mov	#C_BULLET, (R0)+		; STATE
+;	decb	Items + C_ITEM_BULLET		; remove bullet item
+	bic	JoyFire, JoyCur			; remove joy bit
+	jmp	PrintStatus			; update status
+
+
+; flying left or right by 4pix (to not switch sprites)
+BulletProcess:
+	mov	R5, R0				; now index is R0
+	mov	#4, R1
+	tst	C_OBJ_DIR(R0)
+	beq	10$
+	neg	R1
+10$:	add	R1, C_OBJ_X(R0)
+	ble	90$				; remove it (left side of screen)
+	cmp	C_OBJ_X(R0), #C_FIELD_DX-1*16.	;
+	bge	90$				; remove it (right side)
+	; intersection with tiles (by center)	
+	mov	C_OBJ_X(R0), R4
+	mov	C_OBJ_Y(R0), R5
+	add	#7., R4
+	add	#8., R5
+	call	GetTileAtR4R5			; R5 - tile #
+	cmpb	TileType(R5), #3		; solid?
+	beq	90$				; remove bullet if so
+	; check intersection with npc's (not ghosts)
+	mov	R0, -(SP)
+	mov	C_OBJ_X(R0), R2
+	mov	C_OBJ_Y(R0), R3
+	add	#04., R2			; R2 - left
+	add	#04., R3			; R3 - top
+	mov	R2, R4
+	mov	R3, R5
+	add	#08., R4			; R4 - right
+	add	#06., R5			; R5 - bottom
+	mov	#Objects, R0
+50$:	call	CheckInter
+	bcs	60$
+	; have intersection
+	mov	#C_GHOST, C_OBJ_STATE(R0)	; set object as ghost
+	clr	C_OBJ_DIR(R0)			; init ghost iteration #
+	mov	(SP)+, R0
+90$:	; remove bullet
+	clr	C_OBJ_STATE(R0)
+	return
+60$:	add	#C_OBJ_SIZE, R0
+	cmp	R0, #C_MAX_OBJ*C_OBJ_SIZE+Objects
+	blo	50$
+	tst	(SP)+
+	return
+
+
 ; /////////////////////////////////////////////////////////////////////////////
 ; // Tiles and misc
 ; /////////////////////////////////////////////////////////////////////////////
@@ -838,7 +1011,8 @@ PrintStatus:
 	mov	#08.*C_SCRWID+02.+C_VADDR, R5	; vaddr to start draw items
 	mov	#C_ITEM_CNT, R3
 	mov	#Items, R0
-10$:	movb	ItemTiles-Items(R0), R4		; item tile
+10$:	mov	R0, R4
+	sub	#Items-C_TILE_KEYG, R4		; item tile
 	movb	(R0)+, R2			; item amount
 	beq	30$				; none to draw
 	mov	R3, -(SP)
@@ -1233,13 +1407,13 @@ DrawTileBlack:
 
 ; Galois LFSR 16-bit
 ; -> R0
-Random:	clc
-	ror	#126341
-	bcc	10$
-	mov	#^B1011010000000000, R0
-	xor	R0, Random+4
-10$:	mov	Random+4, R0
-	return
+;Random:	clc
+;	ror	#126341
+;	bcc	10$
+;	mov	#^B1011010000000000, R0
+;	xor	R0, Random+4
+;10$:	mov	Random+4, R0
+;	return
 
 
 ; clear screen
@@ -1460,12 +1634,6 @@ C_TILE_EXT_MIN =: . - TileData000  / 64.
 ; (!) caution, game can use more than that number
 TileDataExt:	.blkb	64.*16.
 
-C_TILE_DOORG	=: 10.
-C_TILE_DOORR	=: 12.
-C_TILE_KEYG	=: 30.
-C_TILE_KEYR	=: 31.
-C_TILE_COIN	=: 32.
-
 ; sprites data
 @include sprites.mac
 
@@ -1475,8 +1643,10 @@ C_SPR_MARIO_J0	=: 12. * 128. + SpriteData000
 C_SPR_GUMBA	=: 16. * 128. + SpriteData000
 C_SPR_SHROOM	=: 18. * 128. + SpriteData000
 C_SPR_FISH	=: 20. * 128. + SpriteData000
+C_SPR_SPIDER	=: 24. * 128. + SpriteData000
+C_SPR_BULLET	=: 29. * 128. + SpriteData000
 
-ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM, C_SPR_FISH
+ObjDefSpr:	.word	0, C_SPR_GUMBA, C_SPR_SHROOM, C_SPR_FISH, C_SPR_SPIDER
 
 ; font
 ; @include font.mac
@@ -1510,14 +1680,12 @@ KeyToJoy:	.word	C_KEY_UP,    JoyUp
 		.word	C_KEY_SPACE, JoyFire
 KeyToJoyEnd:
 
-ItemTiles:	.byte	C_TILE_KEYG, C_TILE_KEYR
-
 ZeroData:	; vars that need to be zeroed from restart (except some)
 
 PrevLevel:	.word	177777			; previous level #
 Level:		.word	0			; level #
-Coins:		.word	0
-Items:		.byte	0, 0 			; amount of items
+Items:		.byte	0, 0, 0, 0, 0, 0	; amount of items
+Coins:		.word	0			; (!) must be placed here (as in Tiles)
 PlayerMoved:	.word	0			; is player moved when walking?
 PlayerMovNum:	.word	0			; walking animation num
 NeedSave:	.word	0			; need save player data (after draw all)
