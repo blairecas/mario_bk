@@ -1,5 +1,6 @@
 	.title	CPU
 	.enabl	LC, AMA
+	.dsabl	GBL
 
 	.asect
 	.=1000
@@ -79,8 +80,8 @@ Prep:	call	FadeScreen
 	sob	R1, .-2
 	; exceptions (non-zero)
 	mov	#177777, PrevLevel
-	mov	#06.*16., Player + C_OBJ_X
-	mov	#12.*16., Player + C_OBJ_Y
+	mov	#07.*16., Player + C_OBJ_X
+	mov	#11.*16., Player + C_OBJ_Y
 	mov	#C_SPR_MARIO_R0, Player + C_OBJ_IDATA
 	; unpack objects
 	mov	#Obj00, R0
@@ -127,6 +128,16 @@ LoadLevel:
 	mov	LevelMapTable(R0), R0
 	mov	#LevelMap, R1
 	call	Unpack
+	; first time at level 0 - clean 'FIN'
+	tst	Level
+	bne	LoadLevelE
+FirstTime =: .+2
+	tst	#000000
+	bne	LoadLevelE
+	mov	#LevelMap, R0
+	mov	#8.*C_FIELD_DX, R1
+	clrb	(R0)+
+	sob	R1, .-2
 ; cleanup 'empty'
 LoadLevelE:
 	mov	Level, R1
@@ -232,7 +243,7 @@ LoadLevO9:
 	return
 
 
-; restore player
+; restore player data from save
 RestorePlayer:
 	mov	#Player, R0
 	mov	#PlayerSave, R1
@@ -866,8 +877,8 @@ BulletSpawn:
 	bit	JoyFire, JoyCur
 	beq	99$
 	; check for bullet item count
-;	tstb	Items + C_ITEM_BULLET
-;	beq	99$
+	tstb	Items + C_ITEM_BULLET
+	beq	99$
 	; search for an empty object
 	mov	#Objects, R0
 	mov	#C_MAX_OBJ, R2
@@ -895,7 +906,7 @@ BulletSpawn:
 	bic	#^B10, (R0)+			; ... X to 'even'
 	mov	R3, (R0)+			; DIR
 	mov	#C_BULLET, (R0)+		; STATE
-;	decb	Items + C_ITEM_BULLET		; remove bullet item
+	decb	Items + C_ITEM_BULLET		; remove bullet item
 	bic	JoyFire, JoyCur			; remove joy bit
 	jmp	PrintStatus			; update status
 
