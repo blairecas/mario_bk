@@ -25,5 +25,7 @@ if %ERRORLEVEL% NEQ 0 ( exit /b )
 del _%NAME%.mac
 rem del _%NAME%.lst
 
+rem php -f ../scripts/bin2wav.php ./%NAME%_bin.bin
+
 start ..\..\bkemu\BK_x64.exe /C BK-0010-01 /B .\cpu_bin.bin
 echo.

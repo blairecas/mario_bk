@@ -95,14 +95,14 @@ function UpdateLevelTable ()
 function CreateLevelTable ()
 {
     for (let y=0; y<CLV_LOCAL_DY; y++) {
-	let tr = document.createElement("tr");
-	for (let x=0; x<CLV_LOCAL_DX; x++) {
+        let tr = document.createElement("tr");
+        for (let x=0; x<CLV_LOCAL_DX; x++) {
             let td = document.createElement("td");
-	    let div = document.createElement("div");
-	    td.appendChild(div);
-	    tr.appendChild(td);
-	}
-	levelTable.tBodies[0].appendChild(tr);
+            let div = document.createElement("div");
+            td.appendChild(div);
+            tr.appendChild(td);
+        }
+        levelTable.tBodies[0].appendChild(tr);
     }
 }
 
@@ -238,7 +238,7 @@ function CopyToText ()
         }
     }
     // objects text
-    st = st + "\n; objects data bytes [type, addr]\n";
+    st = st + "\n; objects data bytes [type, index in map]\n";
     st = st + "Obj00:\n@packstart10\n";
     for (let levY=0; levY<CGL_LEV_DY; levY++) 
     {
@@ -248,8 +248,11 @@ function CopyToText ()
             let l = Objects[levY][levX].length;
             for (let k=0; k<l; k++) {
                 let s = "" + Objects[levY][levX][k];
-                if ((k & 1) == 0) st = st + s; else st = st + s.padStart(3, "0");
-                if (k < (l-1)) st = st + ", ";
+                if ((k & 1) == 0) st = st + s.padStart(2, "0"); else st = st + s.padStart(3, "0");
+                if (k < (l-1)) {
+                    st = st + ", ";
+                    if ((k & 1) != 0) st = st + " ";
+                }
             }
             st = st + "\t; " + levY + levX + "\n";
         }

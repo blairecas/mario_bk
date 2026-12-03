@@ -35,13 +35,13 @@ C_KEY_DOWN	=: 33
 C_KEY_LEFT	=: 10
 C_KEY_SPACE	=: 40
 
-; object types
-C_GUMBA		=: 01
-C_SHROOM	=: 02
-C_FISH		=: 03
-C_SPIDER	=: 04
-C_GHOST		=: 05
-C_BULLET	=: 06
+; object types (they are *2 for easier code)
+C_GUMBA		=: 02.
+C_SHROOM	=: 04.
+C_FISH		=: 06.
+C_SPIDER	=: 08.
+C_GHOST		=: 10.
+C_BULLET	=: 12.
 
 ; items
 C_ITEM_KEYG	=: 0				; green key
@@ -56,6 +56,17 @@ C_TILE_KEYG	=: 30.
 C_TILE_KEYR	=: 31.
 C_TILE_BULLET	=: 32.
 C_TILE_COIN	=: 36.
+
+; offsets in object
+C_OBJ_X4	=: 0				; X/4 (byte in screen line)
+C_OBJ_Y		=: 2				; Y (in pixels)
+C_OBJ_DATA	=: 4				; current sprite data
+C_OBJ_IDATA	=: 6				; original sprite data
+C_OBJ_X		=: 10				; X (in pixels)
+C_OBJ_DIR	=: 12				; 0 - facing right
+C_OBJ_STATE	=: 14				; state of player, walking, jumping etc. / type of object
+C_OBJ_WORD	=: 16				; additional word for something (depends on object)
+C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2	; (!) if change - also change LoadLevel procedure
 
 
 
@@ -178,21 +189,24 @@ LoadLevelO0:
 	bmi	LoadLevelO1			; no previous level
 	call	LoadLevO9			; R0 - Objects addr, R1 - ObjMap addr, R2 - max obj (4)
 10$:	movb	C_OBJ_STATE(R0), R5
+	beq	12$				; no object
 	cmp	R5, #C_GHOST			; skip ghosts and above
 	blo	20$				;
-	clr	(R1)+				; clear both state and coords
+12$:	clr	(R1)+				; clear both state and coords
 	br	30$
-20$:	movb	R5, (R1)+			; store state
-	mov	C_OBJ_Y(R0), R3			; convert X,Y to map index
-	add	#8., R3				; (!) needed because gumba can jump out of square
-	bic	#^B1111111100001111, R3
-	mov	C_OBJ_X(R0), R4
-	asr	R4
-	asr	R4
-	asr	R4
-	asr	R4
-	bis	R4, R3
-	movb	R3, (R1)+
+20$:	; UPD: will not save coords (only save state)
+	tst	(R1)+
+;	movb	R5, (R1)+			; store state
+;	mov	C_OBJ_Y(R0), R3			; convert X,Y to map index
+;	add	#8., R3				; (!) needed because gumba can jump out of square
+;	bic	#^B1111111100001111, R3
+;	mov	C_OBJ_X(R0), R4
+;	asr	R4
+;	asr	R4
+;	asr	R4
+;	asr	R4
+;	bis	R4, R3
+;	movb	R3, (R1)+
 30$:	add	#C_OBJ_SIZE, R0
 	sob	R2, 10$	
 ; set new objects
@@ -213,9 +227,7 @@ LoadLevelO1:
 	tst	(R0)+				; X/4
 	mov	R4, (R0)+			; Y
 	clr	(R0)+				; DATA		
-	asl	R5
 	mov	ObjDefSpr(R5), (R0)+		; IDATA
-	asr	R5
 	mov	R3, (R0)+			; X
 	clr	(R0)+				; DIR
 	mov	R5, (R0)+			; STATE
@@ -589,8 +601,8 @@ PlayerHitObj:
 10$:	call	CheckInter
 	bcs	90$
 	; have intersection
+	clr	C_OBJ_STATE(R0)			; remove that object we hit
 	call	FadeScreen
-	clr	JoyCur				; 'release' joy input
 	call	RestorePlayer
 	jmp	LoadLevel			; reset level
 90$:	add	#C_OBJ_SIZE, R0
@@ -608,7 +620,6 @@ OProcTable:	.word	RetAdr, GumbaProcess, ShroomProcess, FishProcess, SpiderProces
 ObjectsProcess:
 	mov	#Objects, R5
 10$:	mov	C_OBJ_STATE(R5), R1		; type of object
-	asl	R1
 	mov	R5, -(SP)
 	call	@OProcTable(R1)
 	mov	(SP)+, R5
@@ -875,19 +886,24 @@ GhostProcess:
 BulletSpawn:
 	; check for fire bit
 	bit	JoyFire, JoyCur
-	beq	99$
+	beq	90$
+	; check fire prevention flag
+	tst	90$+2
+	bne	99$
+	mov	PC, 90$+2			; set fire prevention flag
 	; check for bullet item count
-	tstb	Items + C_ITEM_BULLET
-	beq	99$
+;	tstb	Items + C_ITEM_BULLET
+;	beq	99$
 	; search for an empty object
 	mov	#Objects, R0
-	mov	#C_MAX_OBJ, R2
 10$:	mov	C_OBJ_STATE(R0), R1
 	beq	50$
 	cmp	R1, #C_BULLET			; do we already have a bullet?
 	beq	99$				; yes - then abort spawning
 	add	#C_OBJ_SIZE, R0
-	sob	R2, 10$
+	cmp	R0, #C_MAX_OBJ*C_OBJ_SIZE+Objects
+	blo	10$
+90$:	clr	#000000				; can fire again
 99$:	return
 50$:	; create bullet
 	mov	#10., 01$+2			; default X addition
@@ -906,15 +922,15 @@ BulletSpawn:
 	bic	#^B10, (R0)+			; ... X to 'even'
 	mov	R3, (R0)+			; DIR
 	mov	#C_BULLET, (R0)+		; STATE
-	decb	Items + C_ITEM_BULLET		; remove bullet item
-	bic	JoyFire, JoyCur			; remove joy bit
+;	decb	Items + C_ITEM_BULLET		; remove bullet item
+	bic	JoyFire, JoyCur			; remove 'fire' bits
 	jmp	PrintStatus			; update status
 
 
-; flying left or right by 4pix (to not switch sprites)
+; bullet is flying left or right by X*4-pix (4,8,12 etc.)
 BulletProcess:
 	mov	R5, R0				; now index is R0
-	mov	#4, R1
+	mov	#12., R1
 	tst	C_OBJ_DIR(R0)
 	beq	10$
 	neg	R1
@@ -934,12 +950,12 @@ BulletProcess:
 	mov	R0, -(SP)
 	mov	C_OBJ_X(R0), R2
 	mov	C_OBJ_Y(R0), R3
-	add	#04., R2			; R2 - left
-	add	#04., R3			; R3 - top
+	add	#02., R2			; R2 - left
+	add	#06., R3			; R3 - top
 	mov	R2, R4
 	mov	R3, R5
-	add	#08., R4			; R4 - right
-	add	#06., R5			; R5 - bottom
+	add	#12., R4			; R4 - right
+	add	#04., R5			; R5 - bottom
 	mov	#Objects, R0
 50$:	call	CheckInter
 	bcs	60$
@@ -1445,56 +1461,42 @@ FadeScreen:
 	return
 
 
-; prints 00..19 R0 to ascii (R1)
-;PrintNum00:
-;	movb	#'0, (R1)
-;	cmp	R0, #10.
-;	blo	10$
-;	sub	#10., R0
-;	incb	(R1)
-;10$:	inc	R1
-;	add	#'0, R0
-;	movb	R0, (R1)
-;	return
+; keyboard interrupt(s)
+Kbd274:
+KbdInt:	mov	@#177662, (PC)+
+KeyCur:	.word	0
+	rti
 
+
+; keyboard -> joy bits mapping
+KeyToJoy:	.word	C_KEY_UP, C_KEY_RIGHT, C_KEY_DOWN, C_KEY_LEFT, C_KEY_SPACE
+; current joy mapping
+JoyUp:		.word	C_JOY_UP
+JoyRight:	.word	C_JOY_RIGHT
+JoyDown:	.word	C_JOY_DOWN
+JoyLeft:	.word	C_JOY_LEFT
+JoyFire:	.word	C_JOY_FIRE
 
 ; joystick and keyboard procedure
+; result: JoyCur <- from either keyboard or joystick
 Joystick:
-	; check keys change	
-	tst	KeyChange
-	beq	10$
-	bit	#100, @#177716			; any key pressed?
-	beq	10$				; yes
-	clr	JoyCur
-	clr	KeyChange
-10$:	; check joystick change
-	mov	@#177714, R0
-20$:	cmp	R0, #000000
-	beq	99$
-JoyCur =: .+2
-	mov	R0, #000000
-	mov	R0, 20$+2
-99$:	return
-
-
-; keyboard int
-Kbd274:
-KbdInt:	mov	R0, -(SP)
-	mov	R1, -(SP)
-	mov	@#177662, R0
-	mov	#KeyToJoy, R1
-10$:	cmp	R0, (R1)+
-	bne	20$
-	bis	@(R1)+, JoyCur
-KeyChange =: .+2
-	inc	#000000
-	br	90$
-20$:	tst	(R1)+
-	cmp	R1, #KeyToJoyEnd
+	; check keyboard
+	bit	#100, @#177716			; are we pressing any key?
+	bne	20$				; no, go to joystick
+	mov	#KeyToJoy, R0
+10$:	cmp	@#177662, (R0)+
+	beq	30$
+	cmp	R0, #KeyToJoy+12		; cycle 5 times
 	blo	10$
-90$:	mov	(SP)+, R1
-	mov	(SP)+, R0
-	rti
+20$:	; joystick
+	mov	@#177714, JoyCur
+JoyBadBits =: .+2
+JoyCur =: .+4
+	bic	#000000, #000000
+	return
+30$:	; key -> joy
+	mov	JoyUp-KeyToJoy-2(R0), JoyCur
+	return
 
 
 ; ZX0 v2.2 standart unpacker
@@ -1676,21 +1678,6 @@ LevelMapTable:	.word	Lev00, Lev01, Lev02, Lev03
 ; // Data
 ; /////////////////////////////////////////////////////////////////////////////
 
-; joystick bits (maybe redefined)
-JoyUp:		.word	C_JOY_UP
-JoyRight:	.word	C_JOY_RIGHT
-JoyDown:	.word	C_JOY_DOWN
-JoyLeft:	.word	C_JOY_LEFT
-JoyFire:	.word	C_JOY_FIRE
-
-; keyboard -> joy bits mapping
-KeyToJoy:	.word	C_KEY_UP,    JoyUp
-		.word	C_KEY_RIGHT, JoyRight
-		.word	C_KEY_DOWN,  JoyDown
-		.word	C_KEY_LEFT,  JoyLeft
-		.word	C_KEY_SPACE, JoyFire
-KeyToJoyEnd:
-
 ZeroData:	; vars that need to be zeroed from restart (except some)
 
 PrevLevel:	.word	177777			; previous level #
@@ -1704,17 +1691,6 @@ JumpIdx:	.word	0
 FrameCnt:	.word	0			; frames counter
 TileExtCur:	.word	0			; current additional tile #
 AniOnce:	.word	0			; animate once offset
-
-; offsets in object
-C_OBJ_X4	=: 0				; X/4 (byte in screen line)
-C_OBJ_Y		=: 2				; Y (in pixels)
-C_OBJ_DATA	=: 4				; current sprite data
-C_OBJ_IDATA	=: 6				; original sprite data
-C_OBJ_X		=: 10				; X (in pixels)
-C_OBJ_DIR	=: 12				; 0 - facing right
-C_OBJ_STATE	=: 14				; state of player, walking, jumping etc. / type of object
-C_OBJ_WORD	=: 16				; additional word for something (depends on object)
-C_OBJ_SIZE	=: C_OBJ_WORD - C_OBJ_X4 + 2	; (!) if change - also change LoadLevel procedure
 
 Objects:	.blkb	C_MAX_OBJ*C_OBJ_SIZE	; objects for current level 
 Player:		.blkb	C_OBJ_SIZE		; player object (!) must be placed right after npc objects
